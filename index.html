@@ -1625,7 +1625,7 @@ root.JCSketch = { LIB, byId, famOf, autoId, specOf, keyOf, endsOf, isWari, rende
 
 </script>
 <script>
-window.JC_VERSION = '20261124-5c902583';
+window.JC_VERSION = '20261201-b0b3cf9a';
 </script>
 <script>
 /* ===== 継手チェック: 画面 ===== */
@@ -1696,6 +1696,7 @@ function normData(d) {
         if (j.exKind !== undefined && !['straight', 'fitting', 'cut'].includes(j.exKind)) delete j.exKind;   // 既設管側の扱い（直管／異形管／切管）以外は値だけ消す
         if (j.oldForm !== undefined && !isStr(j.oldForm)) delete j.oldForm;   // フランジへ直す前の形式・回答（型が違えば値だけ消す）
         if (j.oldAns !== undefined && !isObj(j.oldAns)) delete j.oldAns;
+        if (j.redo !== undefined && j.redo !== true) delete j.redo;   // 管の変更で判定をやり直す印（true だけ）
       } else x.joint = null;
       pipes.push(x);
     }
@@ -1729,6 +1730,8 @@ function normData(d) {
   }
   if (d.kojiHist !== undefined) out.kojiHist = arr(d.kojiHist).filter(isStr);
   if (d.kojiHidden !== undefined) out.kojiHidden = arr(d.kojiHidden).filter(isStr);
+  // この端末で削除したチェックシートの墓標（端末だけの情報。書き出しには入れない）。形の合わないものは捨てるだけ（dropped は増やさない）
+  if (d.deleted !== undefined) out.deleted = arr(d.deleted).filter(t => isObj(t) && t.k === 's' && isStr(t.id)).map(t => ({ k: 's', id: t.id, vv: vvOf(t.vv), at: typeof t.at === 'number' && isFinite(t.at) ? t.at : 0 }));
   return { data: out, dropped, fixed };
 }
 let S = { projects: [], sections: [] }, startMsg = null;
@@ -1736,7 +1739,10 @@ try {
   const raw = localStorage.getItem(LS);
   if (raw) {
     try {
-      const r = normData(JSON.parse(raw)); S = r.data;
+      const d0 = JSON.parse(raw);
+      // 見出しの確定（hdrDone）を持たない旧いシート（normData は false に揃えるので、その前に控える）
+      const noHdr = new Set(); try { (Array.isArray(d0.sections) ? d0.sections : []).forEach(x => { if (x && typeof x === 'object' && x.hdrDone === undefined) noHdr.add(x.id); }); } catch (e) {}
+      const r = normData(d0); S = r.data;
       const msgs = [];
       if (r.dropped || r.fixed) {
         // 退避に失敗しても（容量不足など）書き戻しは行う（次回の起動で同じ案内を繰り返さない）
@@ -1751,7 +1757,7 @@ try {
       if (msgs.length) startMsg = msgs.join('。');
       // 旧データ（区間に図面No.・呼び径・日付）を管ごとの値へ移す
       // 見出し（図面No.・測点／呼び径／日付）はチェックシート単位。管ごとに持たせていた値はシートへ移す
-      S.sections.forEach(sc => { if (sc.zumen) sc.hdrDone = true; if (!sc.koji) { const pj = S.projects.find(x => x.id === sc.projectId); if (pj && pj.name) sc.koji = pj.name; } sc.pipes.forEach(x => { if (!sc.zumen && x.zumen) sc.zumen = x.zumen; if (!sc.dn && x.dn) sc.dn = x.dn; if (x.joint && !sc.date && x.joint.date) sc.date = x.joint.date; delete x.zumen; delete x.dn; if (x.joint) delete x.joint.date; }); });
+      S.sections.forEach(sc => { if (sc.zumen && !sc.hdrDone && (noHdr.has(sc.id) || sc.pipes.length)) sc.hdrDone = true; if (!sc.koji) { const pj = S.projects.find(x => x.id === sc.projectId); if (pj && pj.name) sc.koji = pj.name; } sc.pipes.forEach(x => { if (!sc.zumen && x.zumen) sc.zumen = x.zumen; if (!sc.dn && x.dn) sc.dn = x.dn; if (x.joint && !sc.date && x.joint.date) sc.date = x.joint.date; delete x.zumen; delete x.dn; if (x.joint) delete x.joint.date; }); });
     } catch (e) {
       // 読めない保存データは別キーに残して、空の状態で始める
       try { localStorage.setItem(LS + '.broken', raw); } catch (e2) {}
@@ -1934,10 +1940,13 @@ let toastT;
 let infoOpenRendered;   // 直前に描画した「工事情報・設定」の開閉
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
 function applyUI(v) {
-  // 変更のあと工事・ホームの画面に戻ってきたときに書き出しの案内を出す
-  if (v.view && v.view !== ui.view && (v.view === 'project' || v.view === 'home') && xs.dirty) ui.expAsk = true;
+  // 変更のあと工事・シート・ホームの画面に戻ってきたときに書き出しの案内を出す
+  if (v.view && v.view !== ui.view && (v.view === 'project' || v.view === 'home' || v.view === 'sheet') && xs.dirty) ui.expAsk = true;
   // 工事が変わるとき・ホームに戻るときは、工事画面の開閉や編集中の状態を初期化する
-  if (v.view === 'home' || ('pid' in v && v.pid !== ui.pid)) Object.assign(ui, { infoOpen: null, editHdr: false, brFor: null, brForm: null });
+  if (v.view === 'home' || ('pid' in v && v.pid !== ui.pid)) Object.assign(ui, { infoOpen: null, editHdr: false, brFor: null, brForm: null, delQ: null });
+  // 画面・シート・場所が変わるときは、入力欄（見出しの編集・取り出し側・新しい工事／場所／シート・削除の確認）を閉じる
+  if ((v.view && v.view !== ui.view) || ('sid' in v && v.sid !== ui.sid) || ('place' in v && v.place !== ui.place)) Object.assign(ui, { editHdr: false, brFor: null, brForm: null, npOpen: false, plOpen: false, plForm: null, nsOpen: false, delQ: null });
+  if (v.view && v.view !== 'home') impPend = null;   // ホームを離れるときは取り込みの確定待ちを捨てる
   Object.assign(ui, v);
 }
 function showUI() { saveUI(); render(); window.scrollTo(0, 0); }
@@ -1966,22 +1975,32 @@ function go(v, mode) {
 // 履歴を積むのはタップした処理の中だけ（Chrome は操作なしで積んだ履歴を戻る操作で読み飛ばす）。popstate の中では積まない。
 try { history.scrollRestoration = 'manual'; } catch (e) {}
 let histPend = null, histPendT;
+let delBusy = false;   // 削除・取り込みの確定の途中（クリックを受けない）
+// 取り込みの確定待ち（この端末で削除したシートが含まれるとき）。{ d, dropped, fixed, hits, pick, user, nw, open }
+//   pick＝戻す id、user＝利用者が選んだ（既定の「変更あり」を含む）id。pick は user に、墓標のある本管（restoreUp）を足したもの（impPickOf）
+//   nw＝端末に無く墓標も無い取り込みシートの id（その本管に墓標があれば本管も戻す）、open＝<details> を開いている組の番号
+//   ui・sessionStorage・localStorage には入れない（再読み込みで消える）
+let impPend = null;
 function depthOf(u) {
   const v = u.view;
-  if (v === 'project' || v === 'section') return 1;
-  if (v === 'export' || v === 'rules' || v === 'settings') return 2;
-  if (v === 'wizard') return 2 + ((u.wiz && u.wiz.step) || 0);
-  if (v === 'check') return 2 + ((u.chk && u.chk.step) || 0) + (u.chk && u.chk.list ? 1 : 0);
+  if (v === 'project') return 1;
+  if (v === 'place') return 2;
+  if (v === 'day') return 3;
+  if (v === 'sheet' || v === 'section') return 4;
+  if (v === 'export') return u.from === 'sheet' ? 5 : 2;
+  if (v === 'rules' || v === 'settings') return 2;
+  if (v === 'wizard') return 5 + ((u.wiz && u.wiz.step) || 0);
+  if (v === 'check') return 5 + ((u.chk && u.chk.step) || 0) + (u.chk && u.chk.list ? 1 : 0);
   return 0;   // ホーム・様式パックの読み込み
 }
 function hState(u, below) {
-  const d = depthOf(u), x = { d, view: u.view, pid: u.pid || null, sid: u.sid || null, from: u.from || null };
+  const d = depthOf(u), x = { d, view: u.view, pid: u.pid || null, sid: u.sid || null, from: u.from || null, place: u.place ?? null, date: u.date ?? null };
   if (u.view === 'wizard' && u.wiz) x.step = u.wiz.step || 0;
   if (u.view === 'check' && u.chk) Object.assign(x, { i: u.chk.i, step: u.chk.step, list: !!u.chk.list });
   x.st = (below || []).concat([d]);
   return x;
 }
-const hKey = x => JSON.stringify([x.view, x.pid, x.sid, x.from, x.i, x.step, !!x.list]);
+const hKey = x => JSON.stringify([x.view, x.pid, x.sid, x.from, x.place ?? null, x.date ?? null, x.i, x.step, !!x.list]);
 function hCur() { try { const s = history.state; return s && Array.isArray(s.st) ? s : null; } catch (e) { return null; } }
 function hPush() { const c = hCur(); try { history.pushState(hState(ui, c ? c.st : []), ''); } catch (e) {} }
 function hReplace() { const c = hCur(); try { history.replaceState(hState(ui, c ? c.st.slice(0, -1) : []), ''); } catch (e) {} }
@@ -1989,16 +2008,27 @@ function hReplace() { const c = hCur(); try { history.replaceState(hState(ui, c 
 function hSync() { if (histPend) return; const c = hCur(); if (!c || hKey(c) !== hKey(hState(ui))) hReplace(); }
 // 画面の「戻る」の行き先（1つ前の画面）
 function backTarget() {
-  if (ui.view === 'check') return ui.chk && ui.chk.list ? { chk: Object.assign({}, ui.chk, { list: false }) } : { view: 'project', chk: null };
-  if (ui.view === 'wizard') return { view: 'project', wiz: null };
-  if (ui.view === 'section') return { view: 'project', pid: sec(ui.sid) ? sec(ui.sid).projectId : ui.pid, editSec: false };
-  if (ui.view === 'export') return { view: 'project', exp: null };
+  if (ui.view === 'check') return ui.chk && ui.chk.list ? { chk: Object.assign({}, ui.chk, { list: false }) } : { view: 'sheet', chk: null };
+  if (ui.view === 'wizard') return { view: 'sheet', wiz: null };
+  if (ui.view === 'sheet' || ui.view === 'section') {
+    // シートの場所・日付から計算し直す（見出しで場所を変えた後も新しい場所へ戻る）
+    const sc = sec(ui.sid); if (!sc) return { view: proj(ui.pid) ? 'project' : 'home', place: null, date: null };
+    const k = placeOfIn(S.sections, sc), dt = sc.date || '';
+    const pl = placeTree(secsOf(sc.projectId)).find(x => x.key === k), dy = pl && pl.days.find(x => x.date === dt);
+    if (dy && dy.sheets.length >= 2) return { view: 'day', place: k, date: dt };
+    if (pl) return { view: 'place', place: k, date: null };
+    return { view: 'project', place: null, date: null };
+  }
+  if (ui.view === 'day') return { view: 'place', date: null };
+  if (ui.view === 'place') return { view: 'project', place: null, date: null };
+  if (ui.view === 'project') return { view: 'home' };
+  if (ui.view === 'export') return ui.from === 'sheet' && sec(ui.sid) ? { view: 'sheet', exp: null } : { view: 'project', exp: null };
   if (ui.view === 'rules' || ui.view === 'settings') return { view: ui.pid && proj(ui.pid) && ui.from === 'project' ? 'project' : 'home' };
   return { view: 'home' };
 }
 // 履歴の状態から画面の状態を作る（管の登録の入力 ui.wiz は残す）
 function stateUI(s) {
-  const v = { view: s.view, pid: s.pid, sid: s.sid, from: s.from, chk: null };
+  const v = { view: s.view, pid: s.pid, sid: s.sid, from: s.from, place: s.place, date: s.date, chk: null };
   if (s.view === 'check') v.chk = { i: s.i, step: s.step, list: !!s.list };
   if (s.view === 'wizard' && ui.wiz) v.wiz = Object.assign({}, ui.wiz, { step: s.step || 0 });
   if (s.view === 'export' && !ui.exp && proj(s.pid)) v.exp = expInit(s.pid);
@@ -2009,11 +2039,12 @@ window.addEventListener('popstate', e => {
   try { document.querySelectorAll('[data-num]').forEach(x => numInput(x, true)); } catch (e2) {}
   const ae = document.activeElement; if (ae && ae.blur && ae !== document.body) ae.blur();
   const s = e.state && Array.isArray(e.state.st) ? e.state : null;
+  ui.delQ = null;   // 端末の「戻る」「進む」では削除の確認を閉じる
   if (histPend) { const p = histPend; histPend = null; clearTimeout(histPendT); applyUI(p); }
   else if (s && s.view === 'wizard' && !ui.wiz) {
-    // 中身の無い管の登録の履歴（「チェック開始」で置き換えた下に残るもの）は出さず、工事画面まで戻る
-    const tgt = { view: 'project', pid: s.pid, sid: s.sid, wiz: null, chk: null };
-    let j = s.st.length - 2; while (j >= 0 && s.st[j] > 1) j--;
+    // 中身の無い管の登録の履歴（「チェック開始」で置き換えた下に残るもの）は出さず、シートの画面まで戻る
+    const tgt = { view: 'sheet', pid: s.pid, sid: s.sid, place: s.place, date: s.date, wiz: null, chk: null };
+    let j = s.st.length - 2; while (j >= 0 && s.st[j] > 4) j--;
     if (j >= 0) {
       histPend = tgt;
       try {
@@ -2038,9 +2069,10 @@ function statusOf(p, s, i) {
   const ev = E.evaluate(p, s, i);
   if (!ev) return { cls: 'st-none', txt: '―', ev };
   if (!ev.info.valid) return { cls: 'st-ng', txt: '組合せ不可', ev };
-  if (s.pipes[i].joint.judge === 'OK') return { cls: 'st-ok', txt: 'OK', ev };
-  if (s.pipes[i].joint.judge === 'NG') return { cls: 'st-ng', txt: 'NG', ev };
-  const total = ev.items.length, done = total - ev.missing.length;
+  const j = s.pipes[i].joint, total = ev.items.length, done = total - ev.missing.length;
+  if (j.redo && !j.judge) return { cls: 'st-prog', txt: `再チェック ${done}/${total}`, ev };   // 管の変更で判定をやり直す継手
+  if (j.judge === 'OK') return { cls: 'st-ok', txt: 'OK', ev };
+  if (j.judge === 'NG') return { cls: 'st-ng', txt: 'NG', ev };
   return { cls: done ? 'st-prog' : 'st-todo', txt: done ? `${done}/${total}` : '未チェック', ev };
 }
 
@@ -2059,7 +2091,7 @@ function expBanner(force) {
 }
 function impSummary() {
   const r = ui.impResult; if (!r) return '';
-  return `<section class="panel imp-sum"><h2>取り込みの結果</h2><p class="imp-n">追加 ${r.add} ／ 更新 ${r.upd} ／ 両方残した ${r.both} ／ 変更なし ${r.same}</p>
+  return `<section class="panel imp-sum"><h2>取り込みの結果</h2><p class="imp-n">追加 ${r.add} ／ 更新 ${r.upd} ／ 両方残した ${r.both} ／ 変更なし ${r.same}${r.skip ? ` ／ 削除済みで戻さなかった ${r.skip}` : ''}${r.back ? ` ／ 削除済みから戻した ${r.back}` : ''}</p>
     ${r.notes.length ? `<ul class="note">${r.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}<button class="link" data-act="impClose">閉じる</button></section>`;
 }
 function vHome() {
@@ -2068,21 +2100,24 @@ function vHome() {
     <section class="intro"><h1>管を1本据えるごとに、継手をその場でチェック。</h1>
       <p>管種と受口・挿し口の向きから、日本ダクタイル鉄管協会の様式（GX形・NS形・NS形E種・K形・S形・S50形・フランジ、GX形の切管端部防食）のどのシートに記録するかを判定し、必要な項目だけを順に表示します。結果は様式のExcelに書き込んで出力できます。</p></section>
     <div class="row-h"><h2>工事</h2><button class="btn btn-primary" data-act="newProject">＋ 新しい工事</button></div>
+    ${ui.npOpen ? `<section class="panel"><label class="f"><span>工事名</span><input id="np-name" list="koji-list-np" autocomplete="off" placeholder="例: 配水管布設替工事（第3工区）" value="${esc(ui.npName || '')}"></label>
+      <datalist id="koji-list-np">${kojiHistory().map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+      ${kojiChips('np', ui.npName)}
+      <div class="btns"><button class="btn btn-primary" data-act="mkProject">作成</button><button class="btn" data-act="cancelForm">やめる</button></div></section>` : ''}
     ${list.length ? `<ul class="cards">${list.map(p => {
-      const ss = secsOf(p.id); let tot = 0, ok = 0, ng = 0;
-      ss.forEach(s => s.pipes.forEach((x, i) => { if (i && x.joint) { tot++; if (x.joint.judge === 'OK') ok++; if (x.joint.judge === 'NG') ng++; } }));
+      const ss = secsOf(p.id), { tot, ok, ng } = jointCount(ss), pls = placeTree(ss), last = pls.length ? pls[0].last : '';
       if (ui.delAsk === p.id) return `<li><div class="card confirm"><p>「${esc(p.name || '工事名未入力')}」（継手 ${tot}か所）の全ての記録を削除します。元に戻せません。</p><div class="btns"><button class="btn btn-danger" data-act="delHome" data-id="${esc(p.id)}">削除する</button><button class="btn" data-act="cancelDelHome">やめる</button></div></div></li>`;
       return `<li class="card-row"><button class="card" data-act="openProject" data-id="${esc(p.id)}">
         <span class="card-t">${esc(p.name || '（工事名未入力）')}</span>
-        <span class="card-m">継手 ${tot}か所</span>
+        <span class="card-m">場所 ${pls.length}か所${last ? '・最終 ' + esc(E.wareki(last)) : ''}・継手 ${tot}か所</span>
         <span class="pills"><span class="pill st-ok">OK ${ok}</span>${ng ? `<span class="pill st-ng">NG ${ng}</span>` : ''}${tot - ok - ng ? `<span class="pill st-todo">未確定 ${tot - ok - ng}</span>` : ''}</span></button><button class="link del-x" data-act="askDelHome" data-id="${esc(p.id)}" aria-label="この工事を削除">削除</button></li>`;
     }).join('')}</ul>` : `<div class="empty"><p>まだ工事がありません。工事を作成するか、サンプルで操作を確かめてください。</p>
       <div class="btns"><button class="btn btn-primary" data-act="newProject">＋ 新しい工事</button><button class="btn" data-act="sample">サンプル工事を開く</button></div></div>`}
-    ${impSummary()}
+    ${impAsk()}${impSummary()}
     <div class="row-h"><h2>書き出し・取り込み</h2></div>
     ${expBanner(true)}
     <div class="btns"><button class="btn btn-primary" data-act="export">書き出す</button><button class="btn" data-act="import">取り込む</button></div>
-    <p class="note">「書き出す」は全ての記録を1つのファイル（JSON）にします。もう一方の端末で「取り込む」と記録が合わさります（取り込みで記録が消えることはありません）。前回の書き出し: ${esc(fmtAt(xs.lastExportAt))}</p>
+    <p class="note">「書き出す」は全ての記録を1つのファイル（JSON）にします。もう一方の端末で「取り込む」と記録が合わさります（取り込みで記録が消えることはありません。この端末で削除したチェックシートが含まれるときは、戻すかどうかを選べます）。前回の書き出し: ${esc(fmtAt(xs.lastExportAt))}</p>
     <input type="file" id="importFile" hidden>
     <div class="btns"><button class="btn" data-act="toSettings">設定・バックアップ</button><button class="btn" data-act="toRules">判定基準・様式ファイルの管理</button></div>
     ${tpl.state === 'none' ? '<p class="warn">様式パックが読み込まれていません。Excelの出力には「判定基準・様式ファイルの管理」から様式パックを読み込んでください。</p>' : ''}
@@ -2092,11 +2127,147 @@ function vHome() {
 
 /* ---------- 画面: 工事（管を1本ずつ記録） ---------- */
 function runsOf(pid) { return secsOf(pid); }
-function ensureRun(p) {
-  let rs = runsOf(p.id);
-  if (!rs.length) { const id = uid(); S.sections.push({ id, projectId: p.id, pipes: [], koji: p.name || '', zumen: '', dn: 150, date: today() }); rs = runsOf(p.id); }
-  if (!ui.sid || !rs.some(r => r.id === ui.sid)) ui.sid = rs[rs.length - 1].id;
-  return sec(ui.sid);
+/* ---------- 工事場所・日付の階層（データの形は変えず、シートの zumen・date から画面を出すたびに組み立てる） ----------
+   以下は S・ui・DOM を使わない純粋な関数（シートの配列 list を引数で受け取る。regress.js で切り出して試す） */
+// 取り込みの写しの印「（取り込み版 M/D HH:MM）」（mergeData の copyAt の形）
+const COPY_SUF = /\s*[（(]取り込み版 [^（）()]*[）)]\s*$/;
+// 工事場所の比較用のキー（全角・半角、空白、大文字・小文字、〜／～、取り込みの写しの印の違いを無視する）
+function placeKey(z) {
+  let s = String(z ?? '').normalize('NFKC').trim();
+  while (COPY_SUF.test(s)) s = s.replace(COPY_SUF, '');
+  return s.replace(/[〜～]/g, '~').replace(/\s/g, '').toLowerCase();
+}
+// 工事場所の表示名（取り込みの写しの印だけ外す）
+function placeName(z) {
+  let s = String(z ?? '').trim();
+  while (COPY_SUF.test(s)) s = s.replace(COPY_SUF, '');
+  return s;
+}
+// 取り出し側のシートは branch.fromSid をたどった大元（本管）のシート。たどり先が無ければその手前、輪になればその時点で止める
+function rootOf(list, sc) {
+  let cur = sc; const seen = new Set([cur]);
+  while (cur.branch && cur.branch.fromSid) {
+    const nx = list.find(r => r.id === cur.branch.fromSid);
+    if (!nx || seen.has(nx)) break;
+    seen.add(nx); cur = nx;
+  }
+  return cur;
+}
+function placeOfIn(list, sc) {
+  return placeKey(rootOf(list, sc).zumen);
+}
+// 一覧に出さないシート（旧版が自動で作った空のシート：図面No.が空・管0本・取り出し側でない）
+function hiddenSheet(sc) {
+  return !String(sc.zumen || '').trim() && !sc.pipes.length && !sc.branch;
+}
+// 工事場所 → 日付 → シートの木。[{ key, name, last, days: [{ date, sheets }] }]
+function placeTree(list, opt) {
+  const all = !!(opt && opt.all), idx = new Map(list.map((r, i) => [r, i])), m = new Map();
+  for (const sc of list) {
+    if (!all && hiddenSheet(sc)) continue;
+    const k = placeOfIn(list, sc);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(sc);
+  }
+  const later = (a, b) => { const da = a.date || '', db = b.date || ''; return da !== db ? da > db : idx.get(a) > idx.get(b); };
+  const out = [];
+  for (const [key, ss] of m) {
+    const dm = new Map();
+    for (const sc of ss) { const d = sc.date || ''; if (!dm.has(d)) dm.set(d, []); dm.get(d).push(sc); }
+    const days = Array.from(dm, ([date, sheets]) => ({ date, sheets })).sort((a, b) => a.date === b.date ? 0 : a.date === '' ? 1 : b.date === '' ? -1 : a.date > b.date ? -1 : 1);
+    const last = ss.reduce((v, sc) => (sc.date || '') > v ? sc.date : v, '');
+    let name = '';
+    if (key) { const main = ss.filter(sc => !sc.branch), pool = main.length ? main : ss; name = placeName(pool.reduce((v, sc) => later(sc, v) ? sc : v).zumen); }
+    out.push({ key, name, last, days, _i: Math.max(...ss.map(sc => idx.get(sc))) });
+  }
+  out.sort((a, b) => (a.key === '') - (b.key === '') || (a.last !== b.last ? (a.last > b.last ? -1 : 1) : b._i - a._i));
+  return out.map(({ key, name, last, days }) => ({ key, name, last, days }));
+}
+// 新しいチェックシートの図面No.：本管のある場所は場所名。取り出し側しか無い（親が欠けた）場所は、キーと食い違わないよう根のシートの名前
+function placeZumen(list, pl) {
+  const sh = pl.days.flatMap(d => d.sheets);
+  if (!sh.length || sh.some(r => !r.branch)) return pl.name;
+  return placeName(rootOf(list, sh[sh.length - 1]).zumen);
+}
+// 「前回の最後の管から始める」の元：同じ工事場所で、s より前（日付 → 並び順）の管のあるシートの最後の管。本管を優先し、無ければ取り出し側
+function prevRunLastIn(list, s) {
+  const i = x => list.indexOf(x), d = x => x.date || '', ks = placeOfIn(list, s);
+  const before = r => (d(s) && d(r)) ? (d(r) < d(s) || (d(r) === d(s) && i(r) < i(s))) : i(r) < i(s);
+  const cand = list.filter(r => r !== s && r.projectId === s.projectId && r.pipes.length > 0 && placeOfIn(list, r) === ks && before(r));
+  const best = rs => rs.reduce((v, r) => !v || d(r) > d(v) || (d(r) === d(v) && i(r) > i(v)) ? r : v, null);
+  const r = best(cand.filter(x => !x.branch)) || best(cand.filter(x => x.branch));
+  return r ? { run: r, pipe: r.pipes[r.pipes.length - 1] } : null;
+}
+// 工事名を変えたときにシートの工事名も変える対象（同じ工事で、工事名が同じか空のシート）
+function kojiTargets(list, pid, name) {
+  const n = (name || '').trim();
+  return list.filter(sc => sc.projectId === pid && ((sc.koji || '').trim() === n || !(sc.koji || '').trim())).map(sc => sc.id);
+}
+// 同じ工事場所・同じ日付のシートで使用済みの管No.（取り出し側の起点＝丁字管の管No. と既設管の No. は除く）
+//   skipId の管（変更中の管自身）は数えない
+function placeNosIn(list, s, date, skipId) {
+  const ks = placeOfIn(list, s);
+  return list.filter(r => r.projectId === s.projectId && placeOfIn(list, r) === ks && (r.date || '') === (date || ''))
+    .map(r => r.pipes.filter(x => !x.branchStart && x.kind !== 'existing' && x.id !== skipId).map(x => toHalf(x.no)).filter(Boolean));
+}
+function dupNoIn(list, s, no, date, skipId) {
+  return !!(no = toHalf(no)) && placeNosIn(list, s, date, skipId).some(a => a.includes(no));
+}
+/* ---------- 工事場所・日付・チェックシートの削除（以下も S・ui・DOM を使わない純粋な関数。regress.js で切り出して試す） ---------- */
+// 工事場所 key に入る全てのシート（取り出し側・一覧に出さない空のシートも含む）
+function placeSheetsIn(list, key) {
+  return list.filter(sc => placeOfIn(list, sc) === key);
+}
+// ids のシートと、その取り出し側（branch.fromSid でたどれる子孫。別の日付も含む）。list の並び順
+function delClosure(list, ids) {
+  const set = new Set(ids);
+  let grow = true;
+  while (grow) {
+    grow = false;
+    for (const r of list) if (!set.has(r.id) && r.branch && set.has(r.branch.fromSid)) { set.add(r.id); grow = true; }
+  }
+  return list.filter(r => set.has(r.id));
+}
+// 削除の確認に出す数（sheets＝消すシート、ids0＝取り出し側を足す前に指定した id）
+function delSummary(sheets, ids0) {
+  const s0 = new Set(ids0);
+  let pipes = 0, tot = 0, ok = 0, ng = 0;
+  sheets.forEach(s => { pipes += s.pipes.length; s.pipes.forEach((x, i) => { if (i && x.joint) { tot++; if (x.joint.judge === 'OK') ok++; if (x.joint.judge === 'NG') ng++; } }); });
+  const dates = Array.from(new Set(sheets.map(s => s.date || '').filter(Boolean))).sort().reverse();
+  return { n: sheets.length, pipes, tot, ok, ng, out: sheets.filter(s => s.xlOut).length, br: sheets.filter(s => s.branch).length, extra: sheets.filter(s => !s0.has(s.id)), dates };
+}
+// 取り込むシート（list）のうち、この端末で削除した（墓標 deleted にあり、端末 local に無い）もの。changed＝削除の後に他の端末で変更あり
+function tombHits(list, deleted, local) {
+  const tm = new Map();
+  for (const t of deleted) { const o = tm.get(t.id); if (!o || (t.at || 0) > (o.at || 0)) tm.set(t.id, t); }
+  const have = new Set(local.map(r => r.id));
+  return list.filter(sc => tm.has(sc.id) && !have.has(sc.id)).map(sc => {
+    const t = tm.get(sc.id);
+    return { id: sc.id, pid: sc.projectId, place: placeOfIn(list, sc), date: sc.date || '', zumen: sc.zumen || '', br: !!sc.branch, at: t.at, changed: ['b', 'conc'].includes(vvCmp(t.vv, sc.vv)) };
+  });
+}
+// 戻す取り出し側の親（本管）で墓標のあるものも戻す（取り出し側だけを戻して「○○ 分岐」の場所ができないように）。新しい Set を返す
+function restoreUp(list, pick, tombIds) {
+  const out = new Set(pick), byId = new Map(list.map(r => [r.id, r]));
+  for (const id of pick) {
+    let cur = byId.get(id); const seen = new Set([id]);
+    while (cur && cur.branch && cur.branch.fromSid) {
+      const up = cur.branch.fromSid;
+      if (seen.has(up)) break;
+      seen.add(up);
+      const par = byId.get(up); if (!par) break;
+      if (tombIds.has(up)) out.add(up);
+      cur = par;
+    }
+  }
+  return out;
+}
+// 墓標を整える：今あるシート（list）の id は捨て、同じ id は at の新しい1件だけ、at の古い順で新しい TOMB_MAX 件
+const TOMB_MAX = 1000;
+function tombClean(deleted, list) {
+  const have = new Set(list.map(r => r.id)), m = new Map();
+  for (const t of deleted) { if (have.has(t.id)) continue; const o = m.get(t.id); if (!o || (t.at || 0) >= (o.at || 0)) m.set(t.id, t); }
+  return Array.from(m.values()).sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-TOMB_MAX);
 }
 // 工事名の履歴（新しい順）。使った工事名は S.kojiHist に残し、過去のシート・工事の名前も含める
 function kojiHistory() {
@@ -2118,6 +2289,12 @@ function kojiChips(target, cur) {
   return h.length ? `<div class="hist"><span class="hist-l">履歴から選ぶ</span><div class="chips">${h.map(n => `<span class="hchip"><button class="hchip-n" data-act="pickKoji" data-t="${target}" data-v="${esc(n)}">${esc(n)}</button><button class="hchip-x" data-act="delKoji" data-v="${esc(n)}" aria-label="「${esc(n)}」を履歴から消す">×</button></span>`).join('')}</div></div>` : '';
 }
 function runName(r, k) { return (r.branch ? '取り出し：' : '') + (r.zumen || `チェックシート${k + 1}`); }
+// 同じ組（同じ場所・同じ日付）のシートの表示名。名前が同じシートが2枚以上なら「場所H (2)」のように組の中の番号を付ける（表示だけ。runName は変えない）
+function runNames(rs) {
+  const nm = rs.map((r, k) => runName(r, k)), cnt = new Map(), seen = new Map();
+  nm.forEach(n => cnt.set(n, (cnt.get(n) || 0) + 1));
+  return nm.map(n => { if (cnt.get(n) < 2) return n; const j = (seen.get(n) || 0) + 1; seen.set(n, j); return `${n} (${j})`; });
+}
 // 丁字管の取り出し（分岐）：フランジ付きはフランジ、二受などは受口
 //   割丁字管は取り出し口（フランジ）の先を同じチェックシートで続けるので、取り出し側のシートは作らない
 //   判定は sketch.js の teeBranch（記号の取り出し口、またはラベルの F付・フランジ）
@@ -2125,10 +2302,9 @@ function teeBranchEnd(x) {
   return SK.teeBranch(x);
 }
 const branchRunOf = (x) => S.sections.find(r => r.branch && r.branch.pipeId === x.id);
-// 工事で使用済みの管No.（取り出し側の起点＝丁字管の管No. は本管と同じ物なので除く）
-//   重複の警告は同じ日付のチェックシートの間だけで見る（日ごとに No.1 から振るため）。既設管の No. は対象外
-const projNos = (pid, date) => runsOf(pid).filter(r => date == null || (r.date || '') === date).map(r => r.pipes.filter(x => !x.branchStart && x.kind !== 'existing').map(x => toHalf(x.no)).filter(Boolean));
-const dupNo = (pid, no, date) => !!(no = toHalf(no)) && projNos(pid, date).some(a => a.includes(no));
+// 管No.の重複の警告は、同じ工事場所・同じ日付のチェックシートの間だけで見る（日ごとに No.1 から振るため）。
+//   取り出し側の起点＝丁字管の管No.（本管と同じ物）と既設管の No. は対象外（placeNosIn）
+const dupNo = (s, no, date, skipId) => dupNoIn(S.sections, s, no, date, skipId);
 // 管No. の表示（前日以前に配管した起点は配管日 M/D、No. が空の既設管は「－」）
 const pno = x => E.pipeNo(x) || '－';
 // 管No. を「1〜12」「5-1〜5-3」のように詰めて表す（連番は範囲、それ以外は列挙）
@@ -2142,16 +2318,17 @@ function noRanges(nos) {
   }
   flush(); return out.join('、');
 }
-function usedNosText(pid) {
-  const nos = r => r.pipes.filter(x => !x.branchStart && x.kind !== 'existing').map(x => toHalf(x.no)).filter(Boolean);
-  return runsOf(pid).map((r, k) => [r, k]).filter(([r]) => nos(r).length).map(([r, k]) => `${runName(r, k)}: ${noRanges(nos(r))}`).join(' ／ ');
+// 同じ工事場所・同じ日付のシートで使用済みの管No.（取り出し側の作成欄に出す）
+function usedNosText(s, date) {
+  const nos = r => r.pipes.filter(x => !x.branchStart && x.kind !== 'existing').map(x => toHalf(x.no)).filter(Boolean), ks = placeOfIn(S.sections, s);
+  return runsOf(s.projectId).filter(r => placeOfIn(S.sections, r) === ks && (r.date || '') === date).map((r, k) => [r, k]).filter(([r]) => nos(r).length).map(([r, k]) => `${runName(r, k)}: ${noRanges(nos(r))}`).join(' ／ ');
 }
 // 取り出し側の起点（丁字管）の略図: 本管を上下、取り出し口を右にして描く。上下のどちらを上にするかを選ぶ
 function brStart(x, be, v) { return { kind: 'fitting', label: x.label, back: be === 'F' ? '受' : '挿', front: be, sketch: x.sketch, branchStart: true, _form: 'GX', skT: { r: 1, v: !!v } }; }
 function branchForm(s, x) {
-  const be = teeBranchEnd(x), f = ui.brForm || {}, used = usedNosText(s.projectId);
+  const be = teeBranchEnd(x), f = ui.brForm || {}, used = usedNosText(s, f.date || today());
   return `<div class="branch-form"><p class="hint">取り出し側（${END[be]}）の配管を、別のチェックシートとして始めます。起点は管 ${esc(pno(x))}（${esc(x.label)}）です。${be === 'F' ? 'フランジ継手のチェックシートには、この管とその先のフランジの管が入ります。' : ''}</p>
-    <div class="grid2"><label class="f"><span>図面No.・測点</span><input id="br-zumen" value="${esc(f.zumen || '')}" placeholder="例: 工事場所１ 分岐"></label>
+    <div class="grid2"><label class="f"><span>図面No.・測点</span><input id="br-zumen" value="${esc(f.zumen ?? `${s.zumen} 分岐`)}" placeholder="例: 工事場所１ 分岐"></label>
     <label class="f"><span>日付</span><input id="br-date" type="date" value="${esc(f.date || today())}"></label>
     <label class="f"><span>呼び径（取り出し側）</span><input id="br-dn" inputmode="numeric" value="${esc(f.dn || s.dn || '')}"></label>
     <label class="f"><span>取り出し側の最初の管No.（必須）</span><input id="br-no" value="${esc(f.no || '')}" required placeholder="${E.datedStart(x) ? '例: 1' : `例: ${esc(x.no)}-1`}"></label></div>
@@ -2162,45 +2339,165 @@ function branchForm(s, x) {
 function branchRow(s, x) {
   if (x.branchStart || !teeBranchEnd(x)) return '';
   const br = branchRunOf(x);
-  if (br) return `<div class="branch-row"><button class="link" data-act="pickRun" data-id="${esc(br.id)}">取り出し側のチェックシートを開く（${esc(br.zumen || '')}・${esc(E.wareki(br.date))}）</button></div>`;
+  if (br) return `<div class="branch-row"><button class="link" data-act="openSheet" data-id="${esc(br.id)}">取り出し側のチェックシートを開く（${esc(br.zumen || '')}・${esc(E.wareki(br.date))}）</button></div>`;
   if (ui.brFor === x.id) return branchForm(s, x);
   return `<div class="branch-row"><button class="btn" data-act="askBranch" data-id="${esc(x.id)}">取り出し側のチェックシートを作成</button></div>`;
 }
 function headerForm(s) {
+  const p = proj(s.projectId) || {};
   return `<section class="panel"><h2>このチェックシートの見出し</h2>
-    <p class="hint">チェックシートを始めるときに1回だけ入力します。Excelの見出し（工事名、図面No.・測点、呼び径、日付）に記入します。</p>
+    <p class="hint">見出しを直します。Excelの見出し（工事名、図面No.・測点、呼び径、日付）に記入します。</p>
     <label class="f"><span>工事名</span><input id="s-koji" data-bind="s.koji" value="${esc(s.koji || '')}" placeholder="例: 配水管布設替工事（第3工区）" list="koji-list" autocomplete="off"></label>
     ${kojiChips('s', s.koji)}
     <datalist id="koji-list">${kojiHistory().map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
     <label class="f"><span>図面No.・測点</span><input id="s-zumen" data-bind="s.zumen" value="${esc(s.zumen || '')}" placeholder="例: 工事場所１、No.3+15〜No.5"></label>
+    ${s.branch ? '' : '<small>図面No.・測点を変えると、別の工事場所に移ります（取り出し側のシートも一緒に移ります）</small>'}
     <div class="f2">
       <label class="f"><span>呼び径</span><select id="s-dn" data-bind="s.dn">${ALL_DN.map(d => `<option ${+(s.dn || 150) === d ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
       <label class="f"><span>日付</span><input id="s-date" type="date" data-bind="s.date" value="${esc(s.date || today())}"></label></div>
-    <button class="btn btn-primary" data-act="doneHdr" ${s.zumen && s.koji ? '' : 'disabled'}>この内容で始める</button>
+    <button class="btn btn-primary" data-act="doneHdr" ${s.zumen && (s.koji || p.name) ? '' : 'disabled'}>この内容で始める</button>
   </section>`;
 }
+// 継手の数と判定（ホーム・工事・場所・日付の一覧で共通）
+function jointCount(sheets) {
+  let tot = 0, ok = 0, ng = 0;
+  sheets.forEach(s => s.pipes.forEach((x, i) => { if (i && x.joint) { tot++; if (x.joint.judge === 'OK') ok++; if (x.joint.judge === 'NG') ng++; } }));
+  return { tot, ok, ng };
+}
+const jointPills = c => `<span class="pills"><span class="pill st-ok">OK ${c.ok}</span>${c.ng ? `<span class="pill st-ng">NG ${c.ng}</span>` : ''}${c.tot - c.ok - c.ng ? `<span class="pill st-todo">未確定 ${c.tot - c.ok - c.ng}</span>` : ''}</span>`;
+const dnSelect = (id, dn) => `<select id="${id}">${ALL_DN.map(d => `<option ${+(dn || 150) === d ? 'selected' : ''}>${d}</option>`).join('')}</select>`;
+// 新しいチェックシートの入力欄（場所の画面・シートの画面で共通）。呼び径の初期値は、その場所の本管のシートで並びが最後のもの
+function sheetForm(pl) {
+  const mine = new Set(pl.days.flatMap(d => d.sheets).filter(r => !r.branch)), last = S.sections.filter(r => mine.has(r)).pop();
+  return `<section class="panel"><p class="hint">「${esc(pl.name)}」に新しいチェックシートを作ります。</p>
+    <div class="f2"><label class="f"><span>日付</span><input id="ns-date" type="date" value="${esc(today())}"></label>
+      <label class="f"><span>呼び径</span>${dnSelect('ns-dn', last && last.dn)}</label></div>
+    <div class="btns"><button class="btn btn-primary" data-act="newSheet">始める</button><button class="btn" data-act="cancelForm">やめる</button></div></section>`;
+}
+/* ---------- 工事場所・日付・チェックシートの削除（確認は ui.delQ：{ t: 'place', k } | { t: 'day', k, d } | { t: 'sheet', id }） ---------- */
+// 指定したシートの id（取り出し側を足す前）。日付は表示している組だけ（一覧に出さない空のシートは含めない）
+function delIds0(q, pid) {
+  if (!q || !proj(pid)) return [];
+  const list = secsOf(pid);
+  if (q.t === 'place') return placeSheetsIn(list, q.k).map(r => r.id);
+  if (q.t === 'day') { const pl = placeTree(list).find(x => x.key === q.k), dy = pl && pl.days.find(x => x.date === q.d); return dy ? dy.sheets.map(r => r.id) : []; }
+  if (q.t === 'sheet') { const sc = sec(q.id); return sc && sc.projectId === pid ? [q.id] : []; }
+  return [];
+}
+// 消すシート（取り出し側の子孫を含む）。delQ から毎回計算し直す
+function delTargets(q, pid) {
+  const ids = delIds0(q, pid);
+  return ids.length ? delClosure(secsOf(pid), ids) : [];
+}
+// 場所の表示名・シートの表示名（同じ場所・同じ日付の組の中の位置で runName）
+function delPlName(list, k) { const pl = placeTree(list, { all: true }).find(x => x.key === k); return (pl && pl.name) || '（場所未入力）'; }
+function delRunName(list, r) {
+  const pl = placeTree(list, { all: true }).find(x => x.key === placeOfIn(list, r)), dy = pl && pl.days.find(x => x.date === (r.date || ''));
+  return runName(r, dy ? Math.max(0, dy.sheets.indexOf(r)) : 0);
+}
+// 確認・トーストに出す名前（場所名・日付の和暦・シートの名前）
+function delName(q, pid) {
+  const list = secsOf(pid);
+  if (q.t === 'place') return delPlName(list, q.k);
+  if (q.t === 'day') return E.wareki(q.d) || '日付未入力';
+  const r = sec(q.id); return r ? delRunName(list, r) : '';
+}
+// 削除の確認（HTML）。消すものが無ければ ''
+function delConfirm(q, pid) {
+  const ids0 = delIds0(q, pid); if (!ids0.length) return '';
+  const list = secsOf(pid), ts = delClosure(list, ids0), m = delSummary(ts, ids0), jd = m.ok + m.ng;
+  let head, dt = null;
+  if (q.t === 'place') head = `「${esc(delPlName(list, q.k))}」を削除します。チェックシート ${m.n}枚（日付 ${m.dates.length}日分・管 ${m.pipes}本・継手 ${m.tot}か所）の全ての記録を、この端末から消します。`;
+  else if (q.t === 'day') { dt = q.d; head = `${esc(E.wareki(q.d) || '日付未入力')}（${esc(delPlName(list, q.k))}）のチェックシート ${ids0.length}枚を削除します。`; }
+  else { const r = sec(q.id); dt = r.date || ''; head = `「${esc(delRunName(list, r))}」（${esc(delPlName(list, placeOfIn(list, r)))}・${esc(E.wareki(r.date) || '日付未入力')}）を削除します。`; }
+  // 別の日付の取り出し側（日付・シートの削除だけ）。同じ日付のものは「取り出し側のシート…を含みます」に入る
+  const other = dt === null ? [] : m.extra.filter(r => (r.date || '') !== dt);
+  const br = m.br - other.length, li = [];
+  if (jd > 0) li.push(`判定済みの継手 ${jd}か所（OK ${m.ok}・NG ${m.ng}）があります。`);
+  if (m.out > 0) li.push(`<b>Excel に出力済みのシートが ${m.out}枚あります。</b>`);
+  if (br > 0) li.push(`取り出し側のシート ${br}枚を含みます。`);
+  if (other.length) li.push(`別の日付の取り出し側のシート ${other.length}枚（${other.map(r => esc(`${E.wareki(r.date) || '日付未入力'} ${delRunName(list, r)}`)).join('、')}）も削除します。`);
+  const empty = m.pipes === 0 && jd === 0 && m.out === 0;   // 作成途中の空のシート：見出しの1文だけ
+  return `<p>${head}</p>${!empty && li.length ? `<ul>${li.map(x => `<li>${x}</li>`).join('')}</ul>` : ''}
+    <p class="note">削除の直前の状態を「設定・バックアップ」に残します。他の端末の記録は消えません。</p>
+    ${xs.dirty ? '<p class="note">書き出していない変更があります。</p><button class="btn btn-sm" data-act="export">先に書き出す</button>' : ''}
+    <div class="btns"><button class="btn btn-danger" data-act="delGo">削除する</button><button class="btn" data-act="delCancel">やめる</button></div>`;
+}
+// 確認を出す（その行が見える位置へ）
+function delAsk(q) {
+  ui.delQ = q; saveUI(); render();
+  // 描画の後に、確認を画面の中ほどへ（長いシートでも「削除する」が下のボタン帯の裏にならないように）
+  const sc = () => { const el = document.querySelector('.card.confirm'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); };
+  if (window.requestAnimationFrame) requestAnimationFrame(() => setTimeout(sc, 0)); else setTimeout(sc, 0);
+}
+// 削除の本体。途中で例外になっても delBusy を戻す
+async function doDelete() { try { await doDelete0(); } finally { delBusy = false; } }
+async function doDelete0() {
+  const q = ui.delQ, pid = ui.pid;
+  if (!q || !delTargets(q, pid).length) { ui.delQ = null; saveUI(); render(); return; }
+  delBusy = true;
+  let bak = true;
+  try { await bakAdd('削除前'); } catch (e) { bak = false; }
+  if (!bak && !window.confirm('バックアップを作れませんでした。バックアップなしで削除しますか？')) { delBusy = false; toast('削除をやめました'); return; }
+  // 待っている間に画面が変わった（端末の「戻る」など）ときはやめる（作ったバックアップは残る）
+  if (ui.delQ !== q || ui.pid !== pid) { delBusy = false; toast('削除をやめました（画面が変わったため）'); render(); return; }
+  const ts = delTargets(q, pid), set = new Set(ts.map(r => r.id));
+  if (!ts.length) { delBusy = false; ui.delQ = null; saveUI(); render(); return; }
+  // 名前・シートの場所と日付（消す前に求める）
+  const name = delName(q, pid), r0 = q.t === 'sheet' ? sec(q.id) : null;
+  const k0 = r0 ? placeOfIn(S.sections, r0) : q.k, d0 = r0 ? (r0.date || '') : q.d;
+  // 墓標（取り込みで戻すかを選べるように。この端末だけ）
+  S.deleted = tombClean((S.deleted || []).concat(ts.map(sc => ({ k: 's', id: sc.id, vv: Object.assign({}, sc.vv), at: Date.now() }))), S.sections.filter(r => !set.has(r.id)));
+  S.sections = S.sections.filter(r => !set.has(r.id));
+  set.forEach(id => fps.delete(id));
+  // 画面の後始末（消したシートの入力欄・出力画面の作成済みファイル）
+  if (set.has(ui.sid)) { ui.sid = null; ui.wiz = null; ui.chk = null; }
+  Object.assign(ui, { brFor: null, brForm: null, editHdr: false, nsOpen: false, delQ: null });
+  if (ui.exp) { set.forEach(id => { if (ui.exp.sel) delete ui.exp.sel[id]; }); ui.exp.files = null; }
+  built = {}; outMeta = null;
+  save(pid);
+  // 行き先（浅い画面へは go が history.go で戻るので「戻る」の重複が残らない）
+  const pl = placeTree(secsOf(pid)).find(x => x.key === k0);
+  if (q.t === 'place') { saveUI(); render(); }
+  else if (q.t === 'day') { if (pl) { saveUI(); render(); } else go({ view: 'project', place: null, date: null }); }
+  else {
+    const dy = pl && pl.days.find(x => x.date === d0);
+    if (dy) { if (ui.view === 'day') { saveUI(); render(); } else go({ view: 'day', place: k0, date: d0, sid: null }); }
+    else if (pl) go({ view: 'place', place: k0, date: null, sid: null });
+    else go({ view: 'project', place: null, date: null, sid: null });
+  }
+  delBusy = false;
+  toast(`「${name}」を削除しました（チェックシート ${ts.length}枚）${bak ? '。設定・バックアップから戻せます' : ''}`);
+}
+/* ---------- 画面: 工事（工事場所の一覧） ---------- */
 function vProject() {
   const p = proj(ui.pid); if (!p) return vHomeRedirect();
-  const s = ensureRun(p), rs = runsOf(p.id);
+  const rs = runsOf(p.id), places = placeTree(rs);
   const allPipes = rs.reduce((n, r) => n + r.pipes.length, 0);
-  let rows = '';
-  s.pipes.forEach((x, i) => {
-    if (i > 0 && x.joint) {   // 継手の記録が無い管（壊れた記録を読み飛ばした管）は継手の行を出さない
-      const st = statusOf(p, s, i), inf = st.ev && st.ev.info;
-      const sk = inf ? E.SHEETS[inf.sheetKey].label : '';
-      rows += `<li class="joint"><button class="joint-b" data-act="openCheck" data-i="${i}">
-        <span class="joint-no">継手 ${esc(x.joint.no)}</span><span class="joint-s">${esc(sk)}${inf ? esc(exNote(inf)) : ''}${inf && inf.spgKind !== 'straight' ? '・' + esc(SPIGOT[E.glinkUsed(inf) ? 'glink' : inf.spigot] || '') : ''}${x.joint.liner === true ? '・ライナ有' : x.joint.liner === false ? '・ライナ無' : ''}${inf && inf.extraKey ? '・' + esc(E.SHEETS[inf.extraKey].label.replace('GX形 ', '')) : ''}</span>
-        <span class="pill ${st.cls}">${esc(st.txt)}</span><svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></li>`;
-    }
-    rows += `<li class="pipe"><div class="pipe-h"><span class="pipe-no">管 ${esc(pno(x))}</span><span class="pipe-l">${esc(E.pipeLabel(x) || KINDS[x.kind])}</span>
-      ${i === s.pipes.length - 1 ? `<button class="link" data-act="askDelPipe">削除</button>` : ''}</div>${x.kind === 'cut' ? `<div class="pipe-len"><label class="numf"><span>切管の長さ</span><input id="pl-${i}" type="text" inputmode="decimal" data-pcut="${i}" value="${esc(x.cutLen || '')}" autocomplete="off" placeholder="2.35"><em>m</em></label><small class="warn-t" ${x.cutLen ? 'hidden' : ''}>長さが未入力です</small></div>` : ''}${i === 0 && x.prevDay && !x.branchStart ? `<div class="pipe-len"><label class="numf"><span>配管日</span><input id="pd-0" type="date" data-pday="0" value="${esc(x.prevDay)}"></label>${x.prevDay >= (s.date || '') && s.date ? '<small class="warn-t">チェックシートの日付以降の日付です</small>' : ''}</div>` : ''}<div class="pipe-sk">${skImg(sketchCtx(s, i), x.skT && x.skT.r ? 'tall' : '')}<span>${x.branchStart ? `取り出し（${END[x.front]}）から` : x.kind === 'existing' ? `既設管（接合端: ${END[x.back]}）` : SK.isWari(x) ? `既設管 → ${END[x.front]}` : `${END[x.back]} → ${END[x.front]}`}</span></div>${branchRow(s, x)}</li>`;
-  });
   if (ui.infoOpen == null) { ui.infoOpen = !p.name; saveUI(); }   // 既定（名前が空なら開く）は一度だけ決める
   const infoOpen = infoOpenRendered = ui.infoOpen;
-  return bar(p.name || '新しい工事', true, '管 ' + allPipes + '本') + `<main class="wrap has-dock">
+  const dn0 = rs.length ? rs[rs.length - 1].dn : 150, plf = ui.plForm || {};   // 入力中の新しい場所（描き直しで消さない）
+  return bar(p.name || '（工事名未入力）', true, `場所 ${places.length}か所・管 ${allPipes}本`) + `<main class="wrap" data-view="project">
     ${expBanner()}
+    <div class="row-h"><h2>工事場所</h2><button class="btn btn-primary" data-act="newPlace">＋ 新しい場所</button></div>
+    ${ui.plOpen ? `<section class="panel"><label class="f"><span>工事場所（図面No.・測点）</span><input id="pl-zumen" placeholder="例: 工事場所１、No.3+15〜No.5" autocomplete="off" value="${esc(plf.zumen || '')}"></label>
+      <div class="f2"><label class="f"><span>呼び径</span>${dnSelect('pl-dn', plf.dn || dn0)}</label>
+        <label class="f"><span>日付</span><input id="pl-date" type="date" value="${esc(plf.date || today())}"></label></div>
+      <div class="btns"><button class="btn btn-primary" data-act="mkPlace">始める</button><button class="btn" data-act="cancelForm">やめる</button></div></section>` : ''}
+    ${places.length ? `<ul class="cards">${places.map(pl => {
+      const sh = pl.days.flatMap(d => d.sheets), c = jointCount(sh);
+      // 旧データで工事名が違うシートがあれば、その工事名を印として出す
+      const other = Array.from(new Set(sh.map(r => (r.koji || '').trim()).filter(k => k && k !== (p.name || '').trim())));
+      const q = ui.delQ, cf = q && q.t === 'place' && q.k === pl.key ? delConfirm(q, p.id) : '';
+      if (cf) return `<li><div class="card confirm">${cf}</div></li>`;
+      return `<li class="card-row"><button class="card" data-act="openPlace" data-k="${esc(pl.key)}">
+        <span class="card-t">${esc(pl.name || '（場所未入力）')}</span>
+        <span class="card-m">${pl.last ? '最終 ' + esc(E.wareki(pl.last)) : '日付未入力'}・シート ${sh.length}枚・継手 ${c.tot}か所</span>
+        ${other.length ? `<span class="card-m">工事名: ${esc(other.join('、'))}</span>` : ''}
+        ${jointPills(c)}</button><button class="link del-x" data-act="askDelPlace" data-k="${esc(pl.key)}" aria-label="この工事場所を削除">削除</button></li>`;
+    }).join('')}</ul>` : '<div class="empty"><p>まだ工事場所がありません。「＋ 新しい場所」から始めてください。</p></div>'}
     <details id="p-info" class="panel more" ${infoOpen ? 'open' : ''}><summary><h2>工事情報・設定</h2></summary>
-      <label class="f"><span>工事名（新しいチェックシートの初期値）</span><input id="p-name" data-bind="p.name" value="${esc(p.name)}" placeholder="例: 配水管布設替工事（第3工区）" list="koji-list2" autocomplete="off"></label>
+      <label class="f"><span>工事名（Excelの見出しに記入）</span><input id="p-name" value="${esc(p.name)}" placeholder="例: 配水管布設替工事（第3工区）" list="koji-list2" autocomplete="off"></label>
       <datalist id="koji-list2">${kojiHistory().map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
       <label class="f"><span>配管工</span><input id="p-worker" data-bind="p.worker" value="${esc(p.worker)}" placeholder="氏名（配管工欄のある様式に記入）"></label>
       <label class="f"><span>K形 T頭ボルトの規定トルク（N・m）</span><input id="p-kt" data-bind="p.kTorque" inputmode="decimal" value="${esc(p.kTorque)}" placeholder="様式に記載がないため工事ごとに入力"></label>
@@ -2213,35 +2510,103 @@ function vProject() {
         ${(S.sketches || []).length ? `<ul class="sklist">${S.sketches.map(c => `<li>${DATA_URL_RE.test(c.data) ? `<img src="${esc(c.data)}" alt="">` : '<span class="sk-miss">画像なし</span>'}<span>${esc(c.name)}</span><button class="link" data-act="delSketch" data-id="${esc(c.id)}">削除</button></li>`).join('')}</ul>` : '<small>まだありません。管の登録画面の「＋ 画像を追加」から登録できます。</small>'}
         <button class="btn" data-act="addSketch">＋ 画像を追加</button></div>
     </details>
-    ${rs.length > 1 ? `<div class="seg runs">${rs.map((r, k) => `<button class="${r.id === s.id ? 'on' : ''}" data-act="pickRun" data-id="${esc(r.id)}">${esc(runName(r, k))}</button>`).join('')}</div>` : ''}
+    <section class="panel export-cta"><h2>Excelに出力</h2><p>様式シートを複製して記入します。1枚に継手6か所まで、超える分は同じ様式のシートを追加します。</p>
+      <button class="btn btn-primary btn-lg" data-act="toExport" ${rs.some(r => r.pipes.length > 1) ? '' : 'disabled'}>チェックシートを作成</button></section>
+    <div class="btns spread"><button class="btn" data-act="export">書き出す（全ての記録）</button><button class="btn btn-danger-q" data-act="askDelProject">この工事を削除</button></div>
+    <div id="delP" class="confirm" hidden><p>「${esc(p.name || 'この工事')}」の全ての記録を削除します。元に戻せません。</p><div class="btns"><button class="btn btn-danger" data-act="delProject">削除する</button><button class="btn" data-act="cancelDel">やめる</button></div></div>
+  </main>`;
+}
+/* ---------- 画面: 工事場所（日付の一覧） ---------- */
+function vPlace() {
+  const p = proj(ui.pid); if (!p) return vHomeRedirect();
+  const pl = placeTree(runsOf(p.id)).find(x => x.key === ui.place); if (!pl) { ui.view = 'project'; return vProject(); }
+  return bar(pl.name || '（場所未入力）', true, p.name) + `<main class="wrap" data-view="place">
+    <div class="row-h"><h2>日付</h2>${pl.key ? '<button class="btn btn-primary" data-act="newRun">＋ 新しいチェックシート</button>' : ''}</div>
+    ${pl.key ? (ui.nsOpen ? sheetForm(pl) : '') : '<p class="hint">図面No.・測点が未入力です。シートの見出しの「編集」で入力してください。</p>'}
+    <ul class="cards">${pl.days.map(dy => {
+      const c = jointCount(dy.sheets), one = dy.sheets.length === 1;
+      const q = ui.delQ, cf = q && q.t === 'day' && q.k === ui.place && q.d === dy.date ? delConfirm(q, p.id) : '';
+      if (cf) return `<li><div class="card confirm">${cf}</div></li>`;
+      return `<li class="card-row"><button class="card" ${one ? `data-act="openSheet" data-id="${esc(dy.sheets[0].id)}"` : 'data-act="openDay"'} data-d="${esc(dy.date)}">
+        <span class="card-t">${esc(E.wareki(dy.date) || '日付未入力')}</span>
+        <span class="card-m">${one ? esc(runName(dy.sheets[0], 0)) + '・' : ''}シート ${dy.sheets.length}枚・継手 ${c.tot}か所</span>
+        ${jointPills(c)}</button><button class="link del-x" data-act="askDelDay" data-d="${esc(dy.date)}" aria-label="この日付のチェックシートを削除">削除</button></li>`;
+    }).join('')}</ul>
+  </main>`;
+}
+/* ---------- 画面: 日付（同じ場所・同じ日付のシートの一覧） ---------- */
+function vDay() {
+  const p = proj(ui.pid); if (!p) return vHomeRedirect();
+  const pl = placeTree(runsOf(p.id)).find(x => x.key === ui.place), dy = pl && pl.days.find(x => x.date === ui.date);
+  if (!dy) { ui.view = pl ? 'place' : 'project'; return pl ? vPlace() : vProject(); }
+  const nms = runNames(dy.sheets);
+  return bar(E.wareki(ui.date) || '日付未入力', true, `${pl.name || '（場所未入力）'}・${p.name}`) + `<main class="wrap" data-view="day">
+    <ul class="cards">${dy.sheets.map((r, k) => { const q = ui.delQ, cf = q && q.t === 'sheet' && q.id === r.id ? delConfirm(q, p.id) : '';
+        if (cf) return `<li><div class="card confirm">${cf}</div></li>`;
+        return `<li class="card-row"><button class="card" data-act="openSheet" data-id="${esc(r.id)}">
+        <span class="card-t">${esc(nms[k])}</span><span class="card-m">管 ${r.pipes.length}本</span>${jointPills(jointCount([r]))}</button><button class="link del-x" data-act="askDelSheet" data-id="${esc(r.id)}" aria-label="このチェックシートを削除">削除</button></li>`; }).join('')}</ul>
+  </main>`;
+}
+/* ---------- 画面: チェックシート（管を1本ずつ記録） ---------- */
+function vSheet() {
+  const s = sec(ui.sid), p = s && proj(s.projectId); if (!p) return vHomeRedirect();
+  const rs = runsOf(p.id), k0 = placeOfIn(S.sections, s);
+  const pl = placeTree(rs).find(x => x.key === k0), grp = ((pl && pl.days.find(x => x.date === (s.date || ''))) || { sheets: [] }).sheets;
+  let rows = '';
+  s.pipes.forEach((x, i) => {
+    if (i > 0 && x.joint) {   // 継手の記録が無い管（壊れた記録を読み飛ばした管）は継手の行を出さない
+      const st = statusOf(p, s, i), inf = st.ev && st.ev.info;
+      const sk = inf ? E.SHEETS[inf.sheetKey].label : '';
+      rows += `<li class="joint"><button class="joint-b" data-act="openCheck" data-i="${i}">
+        <span class="joint-no">継手 ${esc(x.joint.no)}</span><span class="joint-s">${esc(sk)}${inf ? esc(exNote(inf)) : ''}${inf && inf.spgKind !== 'straight' ? '・' + esc(SPIGOT[E.glinkUsed(inf) ? 'glink' : inf.spigot] || '') : ''}${x.joint.liner === true ? '・ライナ有' : x.joint.liner === false ? '・ライナ無' : ''}${inf && inf.extraKey ? '・' + esc(E.SHEETS[inf.extraKey].label.replace('GX形 ', '')) : ''}</span>
+        <span class="pill ${st.cls}">${esc(st.txt)}</span><svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></li>`;
+    }
+    rows += `<li class="pipe"><div class="pipe-h"><span class="pipe-no">管 ${esc(pno(x))}</span><span class="pipe-l">${esc(E.pipeLabel(x) || KINDS[x.kind])}</span>
+      ${s.hdrDone && !x.branchStart ? `<button class="link" data-act="editPipe" data-id="${esc(x.id)}">変更</button>` : ''}${i === s.pipes.length - 1 ? `<button class="link" data-act="askDelPipe">削除</button>` : ''}</div>${x.kind === 'cut' ? `<div class="pipe-len"><label class="numf"><span>切管の長さ</span><input id="pl-${i}" type="text" inputmode="decimal" data-pcut="${i}" value="${esc(x.cutLen || '')}" autocomplete="off" placeholder="2.35"><em>m</em></label><small class="warn-t" ${x.cutLen ? 'hidden' : ''}>長さが未入力です</small></div>` : ''}${i === 0 && x.prevDay && !x.branchStart ? `<div class="pipe-len"><label class="numf"><span>配管日</span><input id="pd-0" type="date" data-pday="0" value="${esc(x.prevDay)}"></label>${x.prevDay >= (s.date || '') && s.date ? '<small class="warn-t">チェックシートの日付以降の日付です</small>' : ''}</div>` : ''}<div class="pipe-sk">${skImg(sketchCtx(s, i), x.skT && x.skT.r ? 'tall' : '')}<span>${x.branchStart ? `取り出し（${END[x.front]}）から` : x.kind === 'existing' ? `既設管（接合端: ${END[x.back]}）` : SK.isWari(x) ? `既設管 → ${END[x.front]}` : `${END[x.back]} → ${END[x.front]}`}</span>${x.branchStart ? '<small>本管のシートの丁字管を変更すると、ここも変わります</small>' : ''}</div>${branchRow(s, x)}</li>`;
+  });
+  return bar(s.zumen || '（場所未入力）', true, `${s.koji || p.name || ''}・${E.wareki(s.date) || '日付未入力'}`) + `<main class="wrap has-dock" data-view="sheet">
+    ${expBanner()}
+    ${grp.length > 1 ? (nms => `<div class="seg runs">${grp.map((r, k) => `<button class="${r.id === s.id ? 'on' : ''}" data-act="pickRun" data-id="${esc(r.id)}">${esc(nms[k])}</button>`).join('')}</div>`)(runNames(grp)) : ''}
     ${!s.hdrDone || ui.editHdr ? headerForm(s) : `<section class="sum"><div><b>${esc(s.zumen)}</b><span>${esc(s.koji || p.name || '')}</span><span>呼び径 ${esc(s.dn)}・${esc(E.wareki(s.date))}</span>${s.branch ? (() => { const fr = sec(s.branch.fromSid), tp = fr && fr.pipes.find(q => q.id === s.branch.pipeId); return `<span class="br-note">取り出し側：${fr ? esc(fr.zumen) + ' の' : ''}管 ${esc(tp ? pno(tp) : '')}（${esc(tp ? tp.label : '')}）から</span>`; })() : ''}</div><button class="link" data-act="editHdr">編集</button></section>`}
     <p class="dir-note"><span>起点</span><svg viewBox="0 0 60 10"><path d="M0 5h54M48 1l6 4-6 4"/></svg><span>布設方向</span></p>
     ${s.pipes.length ? `<ol class="run">${rows}</ol>` : `<div class="empty"><p>見出しを入力したら、起点となる管（既設管・弁・異形管など）から1本ずつ登録します。継手チェックは2本目から始まります。</p>${(() => { const pl = prevRunLast(s); if (!pl || !s.hdrDone) return ''; const x = pl.pipe, dl = x.kind !== 'existing' && (x.prevDay ? x.prevDay !== s.date : pl.run.date !== s.date);
       return `<button class="btn" data-act="copyLast">前回の最後の管（管 ${esc(pno(x))} ${esc(E.pipeLabel(Object.assign({}, x, { prevDay: null })))}）から始める</button>${dl ? `<small>管No.欄と管の種類に配管日（${esc(E.prevDayText(x.prevDay || pl.run.date || yesterday()))}）を記入し、略図の直線部分を破線にします。次の管を管No.1とします。</small>` : x.kind === 'existing' ? '<small>次の管を管No.1とします。</small>' : ''}`; })()}</div>`}
     <div id="delPipe" class="confirm" hidden><p>最後の管（管 ${esc(s.pipes.length ? pno(s.pipes[s.pipes.length - 1]) : '')}）と、その継手の記録を削除します。</p><div class="btns"><button class="btn btn-danger" data-act="delPipe">削除する</button><button class="btn" data-act="cancelDel">やめる</button></div></div>
-    ${s.pipes.length ? `<button class="btn" data-act="newRun">新しいチェックシートを始める</button>` : ''}
+    ${s.pipes.length && k0 ? (ui.nsOpen && pl ? sheetForm(pl) : `<button class="btn" data-act="newRun">新しいチェックシートを始める</button>`) : ''}
     <section class="panel export-cta"><h2>Excelに出力</h2><p>様式シートを複製して記入します。1枚に継手6か所まで、超える分は同じ様式のシートを追加します。</p>
       <button class="btn btn-primary btn-lg" data-act="toExport" ${rs.some(r => r.pipes.length > 1) ? '' : 'disabled'}>チェックシートを作成</button></section>
-    <div class="btns spread"><button class="btn" data-act="export">書き出す（全ての記録）</button><button class="btn btn-danger-q" data-act="askDelProject">この工事を削除</button></div>
-    <div id="delP" class="confirm" hidden><p>「${esc(p.name || 'この工事')}」の全ての記録を削除します。元に戻せません。</p><div class="btns"><button class="btn btn-danger" data-act="delProject">削除する</button><button class="btn" data-act="cancelDel">やめる</button></div></div>
+    <section class="panel">${(q => { const cf = q && q.t === 'sheet' && q.id === s.id ? delConfirm(q, p.id) : ''; return cf ? `<div class="card confirm">${cf}</div>` : `<button class="btn btn-danger" data-act="askDelSheet" data-id="${esc(s.id)}">このチェックシートを削除</button>`; })(ui.delQ)}</section>
   </main>
   <div class="dock"><div class="dock-in"><button class="btn btn-primary btn-lg" data-act="newPipe" ${s.hdrDone ? '' : 'disabled'}>${s.pipes.length ? '＋ 次の管を敷設' : '＋ 起点の管を登録'}</button></div></div>`;
 }
 function vHomeRedirect() { ui.view = 'home'; return vHome(); }
-function vSection() { ui.view = 'project'; ui.pid = sec(ui.sid) ? sec(ui.sid).projectId : ui.pid; return vProject(); }
 
 /* ---------- 画面: 管の登録ウィザード ---------- */
-function wizInfo(s, w, prev) {
-  const N = { kind: w.kind, back: w.back, front: w.front, tmode: w.tmode, joint: { form: w.form, flType: w.flType, cutEnd: w.cutEnd, liner: w.liner, endProt: w.endProt, exKind: w.exKind, ans: {} } };
-  let inf = E.jointInfo({ pipes: [prev, N], dn: s.dn }, 1);
+// 継手の条件（ライナ・既設管の扱い・切管挿し口の処理・防食）の選択肢と様式。P＝手前の管、N＝先の管（写して使い、書き換えない）
+//   c＝{ form, flType, cutEnd, liner, endProt, exKind }（exKind・cutEnd は補正して c に書き戻す）
+function jointCfg(dn, P, N, c) {
+  const N2 = { kind: N.kind, back: N.back, front: N.front, tmode: N.tmode, joint: { form: c.form, flType: c.flType, cutEnd: c.cutEnd, liner: c.liner, endProt: c.endProt, exKind: c.exKind, ans: {} } };
+  if (N.dn) N2.dn = N.dn;
+  let inf = E.jointInfo({ pipes: [P, N2], dn }, 1);
   // 既設管の扱いを選ぶ側（FL 以外の形式で、既設管が受口側なら 'sock'、挿し口側なら 'spg'。両方既設なら受口側）
-  const exSide = !inf || w.form === 'FL' ? null : inf.sock.kind === 'existing' ? 'sock' : inf.spg.kind === 'existing' ? 'spg' : null;
-  if ((exSide === 'sock' && w.exKind === 'cut') || (exSide === 'spg' && w.exKind === 'fitting')) { w.exKind = 'straight'; N.joint.exKind = w.exKind; inf = E.jointInfo({ pipes: [prev, N], dn: s.dn }, 1); }
-  else if (!exSide && N.joint.exKind && N.joint.exKind !== 'straight') { N.joint.exKind = null; inf = E.jointInfo({ pipes: [prev, N], dn: s.dn }, 1); }   // 選択欄が無い継手（FL など）は保存しないので直管扱いで判定
-  const cutOpts = !inf || inf.spgKind !== 'cut' ? [] : w.form === 'GX' ? (inf.sheetKey === 'GXS' ? ['ring', 'plink'] : ['ring']) : w.form === 'NSE' ? (inf.sheetKey === 'NSES' ? ['ring'] : ['ring', 'nlink']) : [];
-  if (cutOpts.length && !cutOpts.includes(w.cutEnd)) { w.cutEnd = cutOpts[0]; N.joint.cutEnd = w.cutEnd; inf = E.jointInfo({ pipes: [prev, N], dn: s.dn }, 1); }
-  const needLiner = !!inf && LINER_FORMS.includes(w.form) && ['straight', 'cut'].includes(inf.sockKind) && inf.sock.kind !== 'existing';   // 既設管の受口のライナは聞かない
-  return { inf, cutOpts, needLiner, endProt: w.form === 'GX' && inf && inf.spgKind === 'cut', exSide };
+  const exSide = !inf || c.form === 'FL' ? null : inf.sock.kind === 'existing' ? 'sock' : inf.spg.kind === 'existing' ? 'spg' : null;
+  if ((exSide === 'sock' && c.exKind === 'cut') || (exSide === 'spg' && c.exKind === 'fitting')) { c.exKind = 'straight'; N2.joint.exKind = c.exKind; inf = E.jointInfo({ pipes: [P, N2], dn }, 1); }
+  else if (!exSide && N2.joint.exKind && N2.joint.exKind !== 'straight') { N2.joint.exKind = null; inf = E.jointInfo({ pipes: [P, N2], dn }, 1); }   // 選択欄が無い継手（FL など）は保存しないので直管扱いで判定
+  const cutOpts = !inf || inf.spgKind !== 'cut' ? [] : c.form === 'GX' ? (inf.sheetKey === 'GXS' ? ['ring', 'plink'] : ['ring']) : c.form === 'NSE' ? (inf.sheetKey === 'NSES' ? ['ring'] : ['ring', 'nlink']) : [];
+  if (cutOpts.length && !cutOpts.includes(c.cutEnd)) { c.cutEnd = cutOpts[0]; N2.joint.cutEnd = c.cutEnd; inf = E.jointInfo({ pipes: [P, N2], dn }, 1); }
+  const needLiner = !!inf && LINER_FORMS.includes(c.form) && ['straight', 'cut'].includes(inf.sockKind) && inf.sock.kind !== 'existing';   // 既設管の受口のライナは聞かない
+  return { inf, cutOpts, needLiner, endProt: c.form === 'GX' && inf && inf.spgKind === 'cut', exSide };
+}
+function wizInfo(s, w, prev) {
+  return jointCfg(s.dn, prev, { kind: w.kind, back: w.back, front: w.front, tmode: w.tmode }, w);
+}
+// 継手に条件を当てる（j を書き換える）。cfg＝jointCfg の結果、c＝選んだ値
+function applyCfg(j, cfg, c) {
+  j.liner = cfg.needLiner ? !!c.liner : null;
+  if (!cfg.cutOpts.length) delete j.cutEnd; else j.cutEnd = c.cutEnd;
+  if (cfg.endProt && c.endProt) j.endProt = c.endProt; else delete j.endProt;
+  if (cfg.exSide) j.exKind = c.exKind || 'straight'; else delete j.exKind;   // 既設管側の扱い（直管／異形管／切管）は継手に保存
+  return j;
 }
 // 既設管の扱いの表記（一覧の継手の行）。FL の継手は振り分けが無いので出さない。両側とも既設管なら受口側
 function exNote(inf) {
@@ -2253,18 +2618,24 @@ function exNote(inf) {
 // 手順0（管種）の「次へ」の判定。vWizard と入力時の更新（w.label・w.prevDay・切管の長さ）で共通に使う
 const step0Ok = (w, prev) => !!w.kind && (w.kind !== 'cut' || !!w.cutLen) && (w.kind !== 'existing' || !!(w.label || '').trim())   // 既設管は管の種類（種類・年代など）が必須
   && !(!prev && w.prevMode && w.kind !== 'existing' && !/^\d{4}-\d{2}-\d{2}$/.test(w.prevDay || ''));   // 前日以前に配管した起点は配管日が必須
-const step0Btn = () => { const nb = document.querySelector('[data-act="wNext"]'); if (nb && ui.wiz && ui.wiz.step === 0) nb.disabled = !step0Ok(ui.wiz, sec(ui.sid).pipes.slice(-1)[0] || null); };
+const step0Btn = () => { const nb = document.querySelector('[data-act="wNext"]'); if (nb && ui.wiz && ui.wiz.step === 0) { const c = wizCtx(sec(ui.sid), ui.wiz); nb.disabled = !step0Ok(ui.wiz, c.prev) || (!!ui.wiz.editId && !!c.x && editNgs(ui.wiz, c.x, c.prev, c.next).length > 0); } };
 function vWizard() {
   const s = sec(ui.sid), p = proj(s.projectId), w = ui.wiz;
-  const prev = s.pipes[s.pipes.length - 1] || null;
+  const { i: wi, x, prev, next } = wizCtx(s, w), ed = !!w.editId;   // ed: 登録済みの管の変更
+  if (ed && next && next.joint && !w.nx) w.nx = nxOf(next.joint);
   // 割丁字管は起点の管だけ（戻る・進むで管の種類の手順を飛ばしたときも、向き・継手の手順で止める）
   const wariNG = !!prev && wariW(w), wariMsg = wariNG ? `<p class="warn" id="w-wari">割丁字管は起点の管（1本目）として登録してください。2本目以降には登録できません。</p>` : '';
-  const steps = prev ? ['管種', '向き', '継手'] : ['管種', '向き'];
+  const keys = wizSteps(w, prev, next, x), sk = keys[Math.min(w.step, keys.length - 1)];
+  const steps = keys.map(k => ({ kind: '管種', orient: '向き', joint: ed ? '前後の継手' : '継手' })[k]);
   const head = `<ol class="steps">${steps.map((t, i) => `<li class="${i === w.step ? 'on' : i < w.step ? 'done' : ''}">${i + 1}. ${t}</li>`).join('')}</ol>`;
   let body = '', canNext = true;
-  if (w.step === 0) {
+  let imp = null;   // 変更の影響（変更の前後の継手の手順で計算）
+  if (sk === 'kind') {
     canNext = step0Ok(w, prev) && !wariNG;   // 割丁字管は起点の管だけ
-    const datedW = !prev && w.prevMode && w.kind !== 'existing';   // 前日以前に配管した起点：管No.欄は配管日
+    const eng = ed ? editNgs(w, x, prev, next) : [];   // 変更：割丁字管の切り替え・取り出し側・前後とつながらない
+    if (eng.length) canNext = false;
+    // 前日以前に配管した起点：管No.欄は配管日（変更で、取り出し側などから参照されて No. を持つ日付の起点は管No.欄）
+    const datedW = !prev && w.prevMode && w.kind !== 'existing' && !(ed && x.prevDay && x.no !== '');
     body = `<h2 class="q">据える管の種類は？</h2>
       <div class="grid4">${Object.entries(KINDS).map(([k, t]) => `<button class="choice ${w.kind === k ? 'on' : ''}" data-act="wKind" data-v="${k}">${pipeSVG(k === 'tsugiwa' ? '受' : '挿', '受', { w: 120, h: 34, label: false, kind: k, ends: k !== 'existing' })}<b>${t}</b></button>`).join('')}</div>
       ${w.kind === 'cut' ? `<div class="f"><span>切管の種類</span><div class="seg">${['U', '⊥'].map(t => `<button class="${(w.cutType || 'U') === t ? 'on' : ''}" data-act="wCut" data-v="${t}">${t}切管</button>`).join('')}</div></div>
@@ -2274,33 +2645,38 @@ function vWizard() {
         ${w.kind === 'fitting' ? typePicker(w) : PRESETS[w.kind].length ? `<div class="chips">${PRESETS[w.kind].map(t => `<button class="chipb" data-act="wPreset" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
         ${wariMsg}
         <p class="hint">略図は、管の種類と次に選ぶ受口・挿し口の向きから自動で入ります。</p>`}
+      ${eng.map(m => `<p class="warn" id="${m.id}">${esc(m.msg)}</p>`).join('')}
       ${prev || w.kind === 'existing' ? '' : `<div class="f"><span>この管の配管日</span><div class="seg">${[[false, '本日配管'], [true, '前日までに配管済み']].map(([v, t]) => `<button class="${!!w.prevMode === v ? 'on' : ''}" data-act="wPrevMode" data-v="${v ? 1 : 0}">${t}</button>`).join('')}</div>
         ${w.prevMode ? `<label class="f"><span>配管した日</span><input id="w-prevday" type="date" data-bind="w.prevDay" value="${esc(w.prevDay)}"></label><small>管No.欄と管の種類欄に配管日（${esc(E.prevDayText(w.prevDay))}）を記入し、略図の直線部分を破線にします。次の管が管No.1になります。</small>` : ''}</div>`}
       ${datedW ? `<div class="f f-s"><span>管 No.</span><b id="w-no-date">${esc(E.prevDayText(w.prevDay))}</b></div>`
         : w.kind === 'existing' ? `<label class="f f-s"><span>管 No.（任意・空欄可）</span><input id="w-no" data-bind="w.no" value="${esc(w.no)}" placeholder="例: 既設1"></label><small>${!prev ? '既設管の管No.は任意です。次の管が管No.1になります。' : '既設管の管No.は任意です（連番に含めません）。'}</small>`
-        : `<label class="f f-s"><span>管 No.</span><input id="w-no" data-bind="w.no" value="${esc(w.no)}" autocomplete="off"></label><small class="warn-t" id="w-no-dup" ${dupNo(s.projectId, w.no, s.date) ? '' : 'hidden'}>この管No.は同じ工事で既に使われています</small>`}
+        : `<label class="f f-s"><span>管 No.</span><input id="w-no" data-bind="w.no" value="${esc(w.no)}" autocomplete="off"></label><small class="warn-t" id="w-no-dup" ${dupNo(s, w.no, s.date, w.editId) ? '' : 'hidden'}>この管No.は同じ工事場所・同じ日付で既に使われています</small>${ed ? '<small id="w-no-keep">管No.を変えても、後の管の管No.は変わりません。</small>' : ''}`}
       ${w.kind === 'tsugiwa' ? `<div class="f"><span>継ぎ輪の配管方法</span><div class="seg">${[['seq', '一方から順次配管（L′）'], ['seme', 'せめ配管（y1）']].map(([v, t]) => `<button class="${(w.tmode || 'seq') === v ? 'on' : ''}" data-act="wSet" data-k="tmode" data-v="${v}">${t}</button>`).join('')}</div></div>` : ''}`;
-  } else if (w.step === 1) {
+  } else if (sk === 'orient') {
     const need = prev ? mate(prev.front) : null;
     const wari = wariW(w);   // 割丁字管: 向きは「→ フランジ」に固定。略図は反転させないので選ばせない
-    canNext = !!(w.back && w.front) && (!need || w.back === need) && orientOpts(w).some(o => o[0] === w.back && o[1] === w.front) && (w.kind !== 'fitting' || wari || !!w.skOk);
+    const eo = ed ? editOrients(w, prev, next, x) : null;   // 変更：前後の両方の管とつながる向きだけ
+    canNext = !!(w.back && w.front) && (!need || w.back === need) && (ed ? eo : orientOpts(w)).some(o => o[0] === w.back && o[1] === w.front) && (w.kind !== 'fitting' || wari || !!w.skOk);
+    if (ed && !eo.some(o => o[0] === w.back && o[1] === w.front)) canNext = false;
     if (needTobu(w, prev) && !w.tobuOk) canNext = false;   // ⊥切管は突部の位置（または「なし」）を選ぶ（K形は略図が同じなので選ばない。起点の管は必ず選ぶ）
     if (wariNG) canNext = false;
     body = `<h2 class="q">受口・挿し口の向きは？</h2>${wariMsg}
-      <p class="hint">左が起点側（前の管）、右が布設方向です。${prev ? `前の管（管 ${esc(pno(prev))}）の先端は<b>${END[prev.front]}</b>なので、この管の手前側は${END[need]}になります。` : ''}</p>
-      ${prev ? `<div class="prevend">${SK.isWari(prev) ? skImg(sketchCtx(s, s.pipes.length - 1), 'prev-sk') : pipeSVG(prev.back, prev.front, { w: 240, h: 52, kind: prev.kind })}<span>前の管 ${esc(pno(prev))}</span></div>` : ''}
-      ${wari ? `<p class="hint" id="w-wari-dir">割丁字管は、取り出し口（フランジ）を布設方向（右）に向けて登録します。次の管はフランジで接合します。</p>` : `<div class="orients">${orientOpts(w).map(o => {
-        const okk = !need || o[0] === need;
+      <p class="hint">左が起点側（前の管）、右が布設方向です。${prev ? `前の管（管 ${esc(pno(prev))}）の先端は<b>${END[prev.front]}</b>なので、この管の手前側は${END[need]}になります。` : ''}${ed && next ? `次の管（管 ${esc(pno(next))}）の手前は${END[next.back]}なので、この管の先端は${END[mate(next.back)]}になります。` : ''}</p>
+      ${prev ? `<div class="prevend">${SK.isWari(prev) ? skImg(sketchCtx(s, wi - 1), 'prev-sk') : pipeSVG(prev.back, prev.front, { w: 240, h: 52, kind: prev.kind })}<span>前の管 ${esc(pno(prev))}</span></div>` : ''}
+      ${wari ? `<p class="hint" id="w-wari-dir">割丁字管は、取り出し口（フランジ）を布設方向（右）に向けて登録します。次の管はフランジで接合します。</p>` : `<div class="orients">${(ed ? eo : orientOpts(w)).map(o => {
+        const okk = ed || !need || o[0] === need;
         return `<button class="orient ${w.back === o[0] && w.front === o[1] ? 'on' : ''}" data-act="wOrient" data-v="${o.join('')}" ${okk ? '' : 'disabled'}>${pipeSVG(o[0], o[1], { kind: w.kind })}<span>${w.kind === 'existing' ? `接合する端: ${END[o[0]]}` : `${END[o[0]]} → ${END[o[1]]}`}${okk ? '' : '（前の管とつながりません）'}</span></button>`;
       }).join('')}</div>`}
-      ${w.back && w.front && needTobu(w, prev) && orientOpts(w).some(o => o[0] === w.back && o[1] === w.front) ? tobuPicker(w, prev, prev ? '次へ進めます' : '登録できます') : ''}
+      ${w.back && w.front && needTobu(w, prev) && (ed ? eo : orientOpts(w)).some(o => o[0] === w.back && o[1] === w.front) ? tobuPicker(w, prev, prev ? '次へ進めます' : '登録できます') : ''}
       ${w.back && w.front && w.kind === 'fitting' && !wari ? `<div class="f"><span>略図の向き（上下・左右）を確認して選んでください</span><div class="skgrid skvar">${skVariants(w).map(x => `<button class="skb ${w.skOk && !!(w.skT && w.skT.v) === x.v && !!(w.skT && w.skT.h) === x.h ? 'on' : ''}" data-act="wSkT" data-v="${x.v ? 1 : 0}${x.h ? 1 : 0}">${skImg(x.p)}<span>${x.t}</span></button>`).join('')}</div>${skVariants(w).length < 4 ? '<small>左右の向きは管口（受口・挿し口・フランジ）の向きで決まります。</small>' : ''}${w.skOk ? '' : '<small class="warn-t">略図の向きを選ぶと次へ進めます。</small>'}</div>` : ''}
       ${w.back && w.front && (w.kind !== 'fitting' || wari) && !needTobu(w, prev) ? `<div class="f"><span>略図（この向きでExcelに入ります）</span><div class="sk-prev">${skImg({ kind: w.kind, label: w.kind === 'cut' ? cutLabel(w) : w.label, cutType: w.cutType, back: w.back, front: w.front, sketch: w.sketch, _form: w.form, prevDay: !prev && w.prevMode ? w.prevDay : null })}</div></div>` : ''}
-      ${prev && !orientOpts(w).some(o => o[0] === need) ? `<p class="warn">この管は前の管の${END[prev.front]}に接合できません（受口と挿し口、フランジとフランジが隣り合うようにつなぎます）。${prev.front === '挿' ? '挿し口同士は継ぎ輪でつなぎます。' : prev.front === '受' ? '受口同士はつなげません。' : '前の管の先がフランジなので、フランジのある管を選んでください。'}</p>${canFlipPrev(s) ? `<button class="btn" data-act="flipPrev">管 ${esc(pno(prev))} の向きを反転する</button>` : ''}` : ''}`;
+      ${!ed && prev && !orientOpts(w).some(o => o[0] === need) ? `<p class="warn">この管は前の管の${END[prev.front]}に接合できません（受口と挿し口、フランジとフランジが隣り合うようにつなぎます）。${prev.front === '挿' ? '挿し口同士は継ぎ輪でつなぎます。' : prev.front === '受' ? '受口同士はつなげません。' : '前の管の先がフランジなので、フランジのある管を選んでください。'}</p>${canFlipPrev(s) ? `<button class="btn" data-act="flipPrev">管 ${esc(pno(prev))} の向きを反転する</button>` : ''}` : ''}`;
   } else {
-    // フランジ同士の継手はフランジ継手の様式、受口・挿し口の継手はそれ以外の様式
+    let own = '';
+    if (prev && (!ed || x.joint)) {
+    // フランジ同士の継手はフランジ継手の様式、受口・挿し口の継手はそれ以外の様式（変更では継手形式を変えない）
     const ff = prev.front === 'F';
-    if (ff) w.form = 'FL'; else if (w.form === 'FL') w.form = 'GX';
+    if (!ed) { if (ff) w.form = 'FL'; else if (w.form === 'FL') w.form = 'GX'; }
     const { inf, cutOpts, needLiner, endProt, exSide } = wizInfo(s, w, prev);
     const exK = w.exKind || 'straight';
     canNext = !needLiner || w.liner === true || w.liner === false;
@@ -2308,14 +2684,15 @@ function vWizard() {
     const askTobu = needTobu(w, prev) && !!(w.back && w.front);
     if (needTobu(w, prev) && !w.tobuOk) canNext = false;
     if (wariNG) canNext = false;
-    const bng = wizBendNg(w, prev); if (bng) canNext = false;   // 曲管の受受は GX の 45°・22 1/2° だけ（K形に両受曲管はない）
+    const bng = ed ? (bendNg(w, w.form) ? 'self' : null) : wizBendNg(w, prev); if (bng) canNext = false;   // 曲管の受受は GX の 45°・22 1/2° だけ（K形に両受曲管はない）。変更では 'self' だけ
     const dnOk = DN[w.form].includes(+s.dn);
-    body = `<h2 class="q">継手の条件</h2>${wariMsg}
-      <div class="f"><span>継手形式</span><div class="seg">${Object.entries(FORMS).filter(([k]) => ff ? k === 'FL' : k !== 'FL').map(([k, t]) => `<button class="${w.form === k ? 'on' : ''}" data-act="wSet" data-k="form" data-v="${k}">${t}</button>`).join('')}</div></div>
+    own = `${ed ? `<h3 id="w-own-h">継手 ${esc(x.joint.no)}（管 ${esc(pno(prev))} → この管）</h3>` : ''}
+      ${ed ? `<div class="f"><span>継手形式</span><b id="w-form-fixed">${FORMS[w.form]}${w.form === 'FL' ? '（' + FLT[w.flType || 'P'] + '）' : ''}</b><small>継手の条件（形式・フランジの種類・継手No.）は変更できません</small></div>`
+        : `<div class="f"><span>継手形式</span><div class="seg">${Object.entries(FORMS).filter(([k]) => ff ? k === 'FL' : k !== 'FL').map(([k, t]) => `<button class="${w.form === k ? 'on' : ''}" data-act="wSet" data-k="form" data-v="${k}">${t}</button>`).join('')}</div></div>`}
       ${bng === 'self' ? '<p class="warn" id="w-bend">この曲管に受口・受口の向きはありません（K形に両受曲管はありません。両受曲管は GX形の 45°・22 1/2° だけです）。「戻る」で向きを選び直してください。</p>'
         : bng === 'prev' ? `<p class="warn" id="w-bend">K形に両受曲管はありません。前の管（管 ${esc(pno(prev))}）は両受の曲管のため、この継手形式では登録できません。継手形式を選び直すか、管 ${esc(pno(prev))} を削除して登録し直してください。</p>` : ''}
       ${dnOk ? '' : `<p class="warn">${FORMS[w.form]}の様式は呼び径${esc(s.dn)}に対応していません（対応: ${DN[w.form][0]}〜${DN[w.form][DN[w.form].length - 1]}）。チェックシートの見出しの呼び径を確認してください。</p>`}
-      ${w.form === 'FL' ? `<div class="f"><span>フランジの種類</span><div class="seg seg-v">${Object.entries(FLT).map(([k, t]) => `<button class="${(w.flType || 'P') === k ? 'on' : ''}" data-act="wSet" data-k="flType" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
+      ${w.form === 'FL' && !ed ? `<div class="f"><span>フランジの種類</span><div class="seg seg-v">${Object.entries(FLT).map(([k, t]) => `<button class="${(w.flType || 'P') === k ? 'on' : ''}" data-act="wSet" data-k="flType" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
       ${needLiner ? `<div class="f"><span>受口（${inf.sock === prev ? '前の管 ' + esc(pno(prev)) : 'この管'}）のライナ</span><div class="okng">${[[true, 'ライナ有'], [false, 'ライナ無']].map(([v, t]) => `<button class="${w.liner === v ? 'on' : ''}" data-act="wLiner" data-v="${v ? 1 : 0}">${t}</button>`).join('')}</div>
         ${w.liner == null ? '<small>ライナの有無を選んでください。様式の「略図／ライナ」欄と、必要なチェック項目が変わります。</small>' : ''}</div>` : ''}
       ${exSide === 'sock' ? `<div class="f"><span>既設管の受口（シートの振り分け）</span><div class="seg">${[['straight', '直管'], ['fitting', '異形管']].map(([k, t]) => `<button class="${exK === k ? 'on' : ''}" data-act="wSet" data-k="exKind" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
@@ -2324,23 +2701,59 @@ function vWizard() {
       ${cutOpts.length > 1 ? `<div class="f"><span>切管挿し口の処理</span><div class="seg">${cutOpts.map(k => `<button class="${w.cutEnd === k ? 'on' : ''}" data-act="wSet" data-k="cutEnd" data-v="${k}">${LINK[k]}</button>`).join('')}</div></div>` : ''}
       ${endProt ? `<div class="f"><span>切管端部の防食</span><div class="seg">${[['', 'なし／別記録'], ['cap', '管端防食キャップ'], ['gomu', '防食ゴム（防食材料）']].map(([k, t]) => `<button class="${(w.endProt || '') === k ? 'on' : ''}" data-act="wSet" data-k="endProt" data-v="${k}">${t}</button>`).join('')}</div>
         <small>選ぶと、その様式のチェック項目が継手チェックの後に続きます。</small></div>` : ''}
-      <label class="f f-s"><span>継手 No.</span><input id="w-jno" data-bind="w.jno" value="${esc(w.jno)}" autocapitalize="characters" autocomplete="off"></label>
+      ${ed ? `<div class="f f-s"><span>継手 No.</span><b id="w-jno-fixed">${esc(w.jno)}</b></div>` : `<label class="f f-s"><span>継手 No.</span><input id="w-jno" data-bind="w.jno" value="${esc(w.jno)}" autocapitalize="characters" autocomplete="off"></label>`}
       <div class="f"><span>この管の略図</span><div class="sk-prev">${skImg({ kind: w.kind, label: w.kind === 'cut' ? cutLabel(w) : w.label, cutType: w.cutType, back: w.back, front: w.front, sketch: altSketch(w, w.form), _form: w.form, skT: w.skT, tobu: w.tobu,
         _liner: inf.sock !== prev && w.liner === true, _endL: w.back === '挿' ? w.cutEnd : undefined })}</div></div>
       <div class="verdict"><span class="eyebrow">記録する様式</span><b>${esc(E.SHEETS[inf.sheetKey].label)}${inf.extraKey ? '＋' + esc(E.SHEETS[inf.extraKey].label) : ''}</b>
         <span>受口: ${inf.sock === prev ? '前の管 ' + esc(pno(prev)) : 'この管'}（${inf.sock.kind !== 'existing' ? KINDS[inf.sock.kind] : w.form === 'FL' ? KINDS.existing : inf.sockKind === 'fitting' ? '既設管（異形管扱い）' : '既設管（直管扱い）'}${needLiner && w.liner != null ? '・ライナ' + (w.liner ? '有' : '無') : ''}）／ 挿し口: ${inf.spg === prev ? '前の管 ' + esc(pno(prev)) : 'この管'}（${inf.spg.kind !== 'existing' ? esc(SPIGOT[inf.spigot] || KINDS[inf.spg.kind]) : w.form === 'FL' || exSide !== 'spg' ? KINDS.existing + (w.form === 'FL' ? '' : '（直管挿し口）') : inf.spgKind === 'cut' ? '既設管（切管挿し口）' + (inf.spigot !== 'cut' ? '・' + esc(SPIGOT[inf.spigot] || '') : '') : '既設管（直管挿し口）'}）</span></div>`;
+    }
+    if (!ed) body = `<h2 class="q">継手の条件</h2>${wariMsg}${own}`;
+    else {
+      // 変更：前の継手（own）・次の継手・変更の影響
+      const y = editY(s, w, x, prev);
+      let nxt = '';
+      if (next && next.joint) {
+        const NJ = next.joint, c = w.nx, cfg = jointCfg(s.dn, y, next, c), inf = cfg.inf, nK = c.exKind || 'straight';
+        if (cfg.needLiner && c.liner !== true && c.liner !== false) canNext = false;
+        const side = isThis => isThis ? 'この管' : `次の管 ${esc(pno(next))}`;
+        nxt = `<section class="panel" id="w-next"><h3>継手 ${esc(NJ.no)}（この管 → 管 ${esc(pno(next))}）</h3>
+          <div class="f f-s"><span>継手形式・継手 No.</span><b id="w-nform-fixed">${FORMS[NJ.form]}${NJ.form === 'FL' ? '（' + FLT[NJ.flType || 'P'] + '）' : ''}・${esc(NJ.no)}</b></div>
+          ${cfg.needLiner ? `<div class="f"><span>受口（${side(inf.sock === inf.P)}）のライナ</span><div class="okng">${[[true, 'ライナ有'], [false, 'ライナ無']].map(([v, t]) => `<button class="${c.liner === v ? 'on' : ''}" data-act="wLinerN" data-v="${v ? 1 : 0}">${t}</button>`).join('')}</div>
+            ${c.liner == null ? '<small>ライナの有無を選んでください。様式の「略図／ライナ」欄と、必要なチェック項目が変わります。</small>' : ''}</div>` : ''}
+          ${cfg.exSide === 'sock' ? `<div class="f"><span>既設管の受口（シートの振り分け）</span><div class="seg">${[['straight', '直管'], ['fitting', '異形管']].map(([k, t]) => `<button class="${nK === k ? 'on' : ''}" data-act="wSetN" data-k="exKind" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
+          ${cfg.exSide === 'spg' ? `<div class="f"><span>既設管の挿し口</span><div class="seg">${[['straight', '直管'], ['cut', '切管']].map(([k, t]) => `<button class="${nK === k ? 'on' : ''}" data-act="wSetN" data-k="exKind" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
+          ${cfg.cutOpts.length > 1 ? `<div class="f"><span>切管挿し口の処理</span><div class="seg">${cfg.cutOpts.map(k => `<button class="${c.cutEnd === k ? 'on' : ''}" data-act="wSetN" data-k="cutEnd" data-v="${k}">${LINK[k]}</button>`).join('')}</div></div>` : ''}
+          ${cfg.endProt ? `<div class="f"><span>切管端部の防食</span><div class="seg">${[['', 'なし／別記録'], ['cap', '管端防食キャップ'], ['gomu', '防食ゴム（防食材料）']].map(([k, t]) => `<button class="${(c.endProt || '') === k ? 'on' : ''}" data-act="wSetN" data-k="endProt" data-v="${k}">${t}</button>`).join('')}</div></div>` : ''}
+          ${inf ? `<div class="verdict"><span class="eyebrow">記録する様式</span><b>${esc(E.SHEETS[inf.sheetKey].label)}${inf.extraKey ? '＋' + esc(E.SHEETS[inf.extraKey].label) : ''}</b>
+            <span>受口: ${side(inf.sock === inf.P)}（${esc(KINDS[inf.sock.kind])}）／ 挿し口: ${side(inf.spg === inf.P)}（${inf.spg.kind !== 'existing' ? esc(SPIGOT[inf.spigot] || KINDS[inf.spg.kind]) : esc(KINDS.existing)}）</span></div>` : ''}
+        </section>`;
+      }
+      if (bendNg(w, w.form) && !bendKeep(w, x, prev)) canNext = false;
+      imp = editImpact(s, wi, y, w, w.nx);
+      const SN = k => k ? E.SHEETS[k].label : '';
+      const impTxt = r => r.reset
+        ? `継手 ${r.no}：${r.oldSheet === r.newSheet ? '様式は変わりません' : `${SN(r.oldSheet)} → ${SN(r.newSheet)}`}。入力済み ${r.answered} 項目のうち ${r.kept.length} 項目を引き継ぎ、${r.dropped.length} 項目を消します。${r.oldJudge ? `判定（${r.oldJudge}）はやり直しになります。` : 'チェックをやり直します。'}`
+        : `継手 ${r.no}：チェック項目に影響しない変更です。入力と判定はそのまま残ります。`;
+      body = `<h2 class="q">前後の継手</h2>${wariMsg}${own ? `<section class="panel" id="w-own">${own}</section>` : ''}${nxt}
+        <section class="panel" id="w-impact"><h3>変更の影響</h3><ul>${imp.map(r => `<li class="${r.reset ? 'imp-reset' : 'imp-keep'}">${esc(impTxt(r))}</li>`).join('')}</ul></section>`;
+    }
   }
-  const last = w.step === steps.length - 1;
+  const last = w.step >= steps.length - 1;
+  if (ed) {
+    const rs = (imp || []).filter(r => r.reset);
+    return bar(`管 ${pno(x)} を変更`, true, p.name) + `<main class="wrap has-dock">${head}${body}</main>
+    <div class="dock"><div class="dock-in two">${w.step ? `<button class="btn" data-act="wBack">戻る</button>` : ''}
+    ${last ? `<button class="btn" data-act="wEditSave" ${canNext ? '' : 'disabled'}>変更を保存</button>${rs.length ? `<button class="btn btn-primary" data-act="wEditCheck" ${canNext ? '' : 'disabled'}>保存して継手 ${esc(rs[0].no)} をチェック</button>` : ''}`
+      : `<button class="btn btn-primary" data-act="wNext" ${canNext ? '' : 'disabled'}>次へ</button>`}</div></div>`;
+  }
   return bar(prev ? '次の管を敷設' : '起点の管', true, p.name) + `<main class="wrap has-dock">${head}${body}</main>
     <div class="dock"><div class="dock-in two">${w.step ? `<button class="btn" data-act="wBack">戻る</button>` : ''}
     ${last ? (prev ? `<button class="btn" data-act="wSave" ${canNext ? '' : 'disabled'}>管のみ登録</button><button class="btn btn-primary" data-act="wSaveCheck" ${canNext ? '' : 'disabled'}>チェック開始</button>` : `<button class="btn btn-primary" data-act="wSave" ${canNext ? '' : 'disabled'}>登録する</button>`)
       : `<button class="btn btn-primary" data-act="wNext" ${canNext ? '' : 'disabled'}>次へ</button>`}</div></div>`;
 }
-// この見出し（その日のチェックシート）より前に登録した管のうち、最後の1本
+// 前回の最後の管：同じ工事場所で、このシートより前（日付 → 並び順）のシートの最後の管（本管を優先。無ければ null）
 function prevRunLast(s) {
-  const rs = runsOf(s.projectId), i = rs.indexOf(s);
-  for (let k = (i < 0 ? rs.length : i) - 1; k >= 0; k--) if (rs[k].pipes.length) return { run: rs[k], pipe: rs[k].pipes[rs[k].pipes.length - 1] };
-  return null;
+  return prevRunLastIn(S.sections, s);
 }
 const yesterday = () => { const d = new Date(Date.now() - 864e5); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 function newWizard(s) {
@@ -2349,12 +2762,44 @@ function newWizard(s) {
   const prevJ = s.pipes.slice(1).reverse().find(x => x.joint);
   const jn = nextAlpha(prevJ && prevJ.joint.no) || String(s.pipes.filter((x, i) => i && x.joint).length + 1);
   const all = runsOf(s.projectId).flatMap(r => r.pipes);
-  const last = prev || all[all.length - 1];
   const lastJ = all.slice().reverse().find(x => x.joint);
   const w = { step: 0, kind: 'straight', label: '①', no: E.nextPipeNo(s), form: lastJ ? lastJ.joint.form : 'GX', flType: lastJ ? lastJ.joint.flType || 'P' : 'P', cutEnd: null, liner: null, endProt: '', cutType: 'U', cutLen: '', jno: jn, tmode: 'seq', prevMode: false, prevDay: '', exKind: 'straight' };
   if (!prev) { const pl = prevRunLast(s); w.prevDay = (pl && pl.run.date && pl.run.date !== s.date) ? pl.run.date : yesterday(); }
   autoOrient(w, prev);
   return w;
+}
+// 登録済みの管 i を変更するウィザードの初期値（今の管の中身と、前後の継手の条件）
+function editWizard(s, i) {
+  const x = s.pipes[i], prev = s.pipes[i - 1] || null, next = s.pipes[i + 1] || null, J = x.joint, NJ = next && next.joint;
+  let pd = x.prevDay || '';
+  if (!pd && !prev) { const pl = prevRunLast(s); pd = (pl && pl.run.date && pl.run.date !== s.date) ? pl.run.date : yesterday(); }   // newWizard と同じ初期値
+  const w = { step: 0, editId: x.id, kind: x.kind, label: x.kind === 'cut' ? '' : x.label, no: x.no,
+    cutType: x.cutType || (/^⊥/.test(x.label || '') ? '⊥' : 'U'), cutLen: x.cutLen || '', tobu: x.tobu || null, tobuOk: !!x.tobu,
+    sketch: x.sketch || null, skT: x.skT ? { v: !!x.skT.v, h: !!x.skT.h } : null, skOk: true, tmode: x.tmode || 'seq', back: x.back, front: x.front,
+    prevMode: !!x.prevDay, prevDay: pd,
+    form: J ? J.form : (NJ ? NJ.form : 'GX'), flType: J && J.flType || 'P', cutEnd: J ? J.cutEnd ?? null : null, liner: J ? J.liner ?? null : null,
+    endProt: J && J.endProt || '', exKind: J && J.exKind || 'straight', jno: J ? J.no : '', nx: NJ ? nxOf(NJ) : null };
+  autoOrient(w, prev, next, x);
+  return w;
+}
+// 次の継手の条件（変更のウィザードの w.nx）
+function nxOf(NJ) { return { form: NJ.form, flType: NJ.flType || 'P', cutEnd: NJ.cutEnd ?? null, liner: NJ.liner ?? null, endProt: NJ.endProt || '', exKind: NJ.exKind || 'straight' }; }
+// 変更で止める内容（手順0の警告・「次へ」・保存で共通）
+function editNgs(w, x, prev, next) {
+  const out = [];
+  if (wariW(w) !== wariW(x)) out.push({ id: 'w-wari-edit', msg: '変更では、割丁字管とほかの管の間の切り替えはできません。後ろから削除して登録し直してください。' });
+  if (branchRunOf(x)) {   // 取り出し側のシートがある丁字管：取り出し口が同じ丁字管だけ（保存する形＝代わりの記号も含めて判定）
+    const be0 = teeBranchEnd(x), y0 = pipeFromWiz(w, prev);
+    if (y0.kind !== 'fitting' || teeBranchEnd(y0) !== be0) out.push({ id: 'w-brlock', msg: `この丁字管には取り出し側のチェックシートがあるため、取り出し口が${END[be0]}の丁字管以外には変更できません。` });
+  }
+  if (!editOrients(w, prev, next, x).length) out.push({ id: 'w-noends', msg: `この管は前後の管（${[prev, next].filter(Boolean).map(q => pno(q)).join('・')}）の両方にはつながりません。管種・管の種類・切管の種類を選び直してください。` });
+  return out;
+}
+// 変更後の管（id は元のまま。継手は元の継手。取り出し側などから参照される日付の起点は No. を保つ）
+function editY(s, w, x, prev) {
+  const y = Object.assign({ id: x.id }, pipeFromWiz(w, prev)); y.joint = x.joint;
+  if (y.prevDay && x.prevDay && x.no !== '') y.no = toHalf(w.no);
+  return y;
 }
 // 英字で終わる番号の次（A → B、Z → AA、1A → 1B。小文字は小文字のまま）。英字で終わらなければ null
 function nextAlpha(no) {
@@ -2414,22 +2859,80 @@ function bendNg(x, form) { return x.kind === 'fitting' && !!x.back && !!x.front 
 // 'self'＝この管、'prev'＝前の管（起点の管。継手がないので、略図の形式はこの継手の形式で決まる）、null＝問題なし
 //   'prev' は K に変えたことが原因のときだけ（GX なら描ける起点）。旧データの受受の起点（g:GX両受90° など）は形式によらず止めない
 function wizBendNg(w, prev) { return bendNg(w, w.form) ? 'self' : (prev && !prev.joint && bendNg(prev, w.form) && !bendNg(prev, 'GX')) ? 'prev' : null; }
-function autoOrient(w, prev) {
+// 前後の管で決まる端（手前＝前の管の先端の相手、先端＝次の管の手前の相手）。無い側は null
+function endsNeed(prev, next) {
+  return { back: prev ? mate(prev.front) : null, front: next ? mate(next.back) : null };
+}
+// 変更：管種・管の種類・切管の種類・記号が元の管 x と同じ間は、今の向き（x.back・x.front）も候補に残す
+//   今の規則に合わない旧いデータの向き（例：仕切弁 挿受）でも、管No.などだけの変更ができるように。x が無ければ orientOpts のまま
+function orientCands(w, x) {
   const opts = orientOpts(w);
-  const valid = prev ? opts.filter(o => o[0] === mate(prev.front)) : opts;
+  if (!x || !x.back || !x.front || wariW(w) || w.kind !== x.kind) return opts;
+  const same = w.kind === 'cut' ? (w.cutType || 'U') === (x.cutType || (/^⊥/.test(x.label || '') ? '⊥' : 'U')) : w.label === x.label;
+  if (!same || JSON.stringify(w.sketch || null) !== JSON.stringify(x.sketch || null)) return opts;
+  return opts.some(o => o[0] === x.back && o[1] === x.front) ? opts : opts.concat([[x.back, x.front]]);
+}
+// 変更：起点の管で、管種・管の種類・切管の種類・記号・向きが元の管 x と同じ間は、曲管の向きの判定（bendNg）で止めない
+//   旧いデータの両受曲管の起点（g:GX両受90° など）で、管No.などだけを変えられるように（orientCands と同じ考え方。新しい管の wizBendNg も旧データの起点は止めない）
+function bendKeep(w, x, prev) {
+  if (prev || !x || wariW(w) || w.kind !== x.kind || w.back !== x.back || w.front !== x.front) return false;
+  const same = w.kind === 'cut' ? (w.cutType || 'U') === (x.cutType || (/^⊥/.test(x.label || '') ? '⊥' : 'U')) : w.label === x.label;
+  return same && JSON.stringify(w.sketch || null) === JSON.stringify(x.sketch || null);
+}
+function autoOrient(w, prev, next, x) {
+  const opts = orientCands(w, x);
+  const need = endsNeed(prev, next), valid = opts.filter(o => (!need.back || o[0] === need.back) && (!need.front || o[1] === need.front));
   const keep = valid.find(o => o[0] === w.back && o[1] === w.front);
-  const pick = keep || (valid.length === 1 ? valid[0] : (prev ? valid[0] : opts[0]));
+  const pick = keep || (valid.length === 1 ? valid[0] : ((prev || next) ? valid[0] : opts[0]));
   w.back = pick ? pick[0] : null; w.front = pick ? pick[1] : null;
+}
+// 途中の管の変更：前後の両方の管とつながる向きの候補
+function editOrients(w, prev, next, x) {
+  const need = endsNeed(prev, next);
+  return orientCands(w, x).filter(o => (!need.back || o[0] === need.back) && (!need.front || o[1] === need.front));
 }
 // 起点の管（まだ継手がない1本目）だけは後から向きを反転できる
 function canFlipPrev(s) { const x = s.pipes[0]; return s.pipes.length === 1 && x.back !== x.front && ORIENT_OK[x.kind].includes(x.front + x.back); }
 function commitWizard() {
-  const s = sec(ui.sid), w = ui.wiz, prev = s.pipes[s.pipes.length - 1];
+  const s = sec(ui.sid), w = ui.wiz, prev = wizCtx(s, w).prev;
   if (wizBendNg(w, prev)) return null;   // 曲管の向きがこの継手形式に合わない（K形の両受曲管など）。保存しない
   if (prev && wariW(w)) return -1;   // 割丁字管は起点の管だけ（戻る・進むで手順を飛ばしても保存しない）
+  const pipe = Object.assign({ id: uid() }, pipeFromWiz(w, prev));
+  if (prev) {
+    pipe.joint = { form: w.form, flType: w.flType, no: toHalf(w.jno), ans: {}, judge: null, remark: '', liner: null };
+    applyCfg(pipe.joint, wizInfo(s, w, prev), w);
+  }
+  s.pipes.push(pipe); save(s.projectId);
+  return s.pipes.length - 1;
+}
+// 登録済みの管の変更を保存する。null: 曲管の向きが合わない、-1: つながらない・変更できない内容、-2: ライナ未選択、0: 変更なし、{ i, reset }: 保存した
+const PIPE_KEYS = ['no', 'kind', 'label', 'back', 'front', 'cutType', 'cutLen', 'tobu', 'sketch', 'skT', 'prevDay', 'tmode'];
+function commitEdit() {
+  const s = sec(ui.sid), w = ui.wiz, { i, x, prev, next } = wizCtx(s, w);
+  if (i < 0 || !x || x.branchStart) return -1;
+  if (bendNg(w, w.form) && !bendKeep(w, x, prev)) return null;
+  if ((prev && wariW(w)) || wariW(w) !== wariW(x)) return -1;
+  if (!editOrients(w, prev, next, x).some(o => o[0] === w.back && o[1] === w.front)) return -1;
+  if (editNgs(w, x, prev, next).some(m => m.id === 'w-brlock')) return -1;
+  if (!step0Ok(w, prev)) return -1;
+  const y = editY(s, w, x, prev);
+  if (next && next.joint && !w.nx) w.nx = nxOf(next.joint);
+  const lb = v => v === true || v === false;
+  if ((prev && x.joint && jointCfg(s.dn, prev, y, w).needLiner && !lb(w.liner)) || (next && next.joint && jointCfg(s.dn, y, next, w.nx).needLiner && !lb(w.nx.liner))) return -2;
+  const imp = editImpact(s, i, y, w, w.nx);
+  if (PIPE_KEYS.every(k => JSON.stringify(x[k]) === JSON.stringify(y[k])) && !imp.some(r => r.reset)) return 0;
+  const oldNo = E.pipeNo(x);
+  s.pipes[i] = y;
+  imp.forEach(r => { if (!r.reset) return; if (r.k === i) y.joint = r.joint; else s.pipes[i + 1].joint = r.joint; });   // 判定をやり直す継手だけ差し替える
+  syncBranchStart(S.sections, y, oldNo, true);
+  save(s.projectId);
+  return { i, reset: imp.filter(r => r.reset).map(r => r.k) };
+}
+// ウィザードの入力から管の中身を作る（id・継手は付けない）。新しい管の登録と管の変更で共通
+function pipeFromWiz(w, prev) {
   const label = w.kind === 'cut' ? cutLabel(w) : w.label;
   const dated = !prev && w.prevMode && w.kind !== 'existing' && /^\d{4}-\d{2}-\d{2}$/.test(w.prevDay || '');   // 前日以前に配管した起点：No. は空、配管日を保存
-  const pipe = { id: uid(), no: dated ? '' : toHalf(w.no), kind: w.kind, label, back: w.back, front: w.front, joint: null };
+  const pipe = { no: dated ? '' : toHalf(w.no), kind: w.kind, label, back: w.back, front: w.front, joint: null };
   if (w.kind === 'cut') { pipe.cutType = w.cutType || 'U'; pipe.cutLen = w.cutLen; if (w.tobu && needTobu(w, prev)) pipe.tobu = w.tobu; }   // K形の⊥切管は tobu を保存しない
   if (w.sketch) pipe.sketch = w.sketch;
   // 名前を手入力した管で、自動選択が隠した記号になるときは代わりの記号を明示する（autoId は旧データ用に変えない）
@@ -2440,15 +2943,94 @@ function commitWizard() {
   if (w.kind === 'fitting' && !wariW(w) && w.skT && (w.skT.v || w.skT.h)) pipe.skT = { v: !!w.skT.v, h: !!w.skT.h };
   if (dated) pipe.prevDay = w.prevDay;
   if (w.kind === 'tsugiwa') pipe.tmode = w.tmode || 'seq';
-  if (prev) {
-    const { inf, cutOpts, needLiner, endProt, exSide } = wizInfo(s, w, prev);
-    pipe.joint = { form: w.form, flType: w.flType, no: toHalf(w.jno), ans: {}, judge: null, remark: '', liner: needLiner ? !!w.liner : null };
-    if (cutOpts.length) pipe.joint.cutEnd = w.cutEnd;
-    if (endProt && w.endProt) pipe.joint.endProt = w.endProt;
-    if (exSide) pipe.joint.exKind = w.exKind || 'straight';   // 既設管側の扱い（直管／異形管／切管）は継手に保存
+  return pipe;
+}
+/* ---------- 途中の管の変更（以下は S・ui・DOM を使わない純粋な関数。regress.js で切り出して試す） ---------- */
+// 継手の様式のチェック項目の定義（id → 定義）。追加の様式は 'x_' を付けた id。applies（when）は見ずに全ての項目
+function itemDefs(info) {
+  const m = new Map();
+  if (!info) return m;
+  E.ITEMS[info.sheetKey].forEach(it => m.set(it.id, it));
+  if (info.extraKey) E.ITEMS[info.extraKey].forEach(it => m.set('x_' + it.id, it));
+  return m;
+}
+// 様式が変わったときに残す回答：前と新しい定義の両方にあり、型・項目名が同じで、値の形が新しい定義に合うものだけ
+function keepAns(oldDefs, newDefs, ans) {
+  const out = {}, kept = [], dropped = [];
+  for (const [id, v] of Object.entries(ans || {})) {
+    const o = oldDefs.get(id), n = newDefs.get(id);
+    let ok = !!o && !!n && o.type === n.type && o.label === n.label;
+    if (ok) {
+      const t = n.type;
+      if (['nums', 'y1', 'oks', 'abc'].includes(t)) ok = Array.isArray(v) && v.length === (n.rows || []).length;
+      else if (t === 'b' || t === 'aang') ok = v !== null && typeof v === 'object';
+      else if (t === 'ok' || t === 'umu') ok = typeof v === 'string' && v !== 'NA';
+      else if (t === 'okna') ok = typeof v === 'string';
+      else if (t === 'num') ok = typeof v === 'string' || typeof v === 'number';
+      else ok = false;
+    }
+    if (ok) { out[id] = v; kept.push(id); } else dropped.push(id);
   }
-  s.pipes.push(pipe); save(s.projectId);
-  return s.pipes.length - 1;
+  return { ans: out, kept, dropped };
+}
+// 継手のチェック項目に関わる条件（様式・受口・挿し口・継ぎ輪・呼び径・継手の条件）。同じなら判定を残せる
+//   cutEnd は入れない（切管の挿し口の処理は info.spigot に入る。cutEnd の無い旧い継手で隣の文字だけの変更が reset にならないように）
+function jointSig(info) {
+  if (!info) return null;
+  const j = info.j;
+  return JSON.stringify([info.valid, info.bad, info.sheetKey, info.extraKey, info.spigot, info.sockKind, info.spgKind, info.tmode, info.tside, +(info.N.dn || info.P.dn || 0),
+    j.liner ?? null, j.endProt || '', j.exKind || 'straight', j.form, j.flType || 'P']);
+}
+// 変更する管の、継手（side＝'back'：手前の継手、'front'：先端の継手）のチェック項目に影響しうる中身
+//   その継手の側の端だけを入れる（反対側の端は別の継手。起点の手前・最後の管の先端は継手に関わらない）。管No.・管の種類の文字・略図・配管日・切管の長さは入れない
+function pipeSig(x, side) {
+  return JSON.stringify([x.kind, side === 'front' ? x.front : x.back, x.kind === 'cut' ? (x.cutType || (/^⊥/.test(x.label || '') ? '⊥' : 'U')) : null, x.tobu ?? null, x.kind === 'tsugiwa' ? (x.tmode || 'seq') : null]);
+}
+// 管 i を y に変えたときの前後の継手（k = i、i + 1）への影響。s は書き換えない
+//   cOwn・cNext＝前の継手・次の継手の条件（ライナ・切管挿し口の処理・防食・既設管の扱い）
+function editImpact(s, i, y, cOwn, cNext) {
+  const x = s.pipes[i], prev = s.pipes[i - 1] || null, next = s.pipes[i + 1] || null;
+  const cp = o => JSON.parse(JSON.stringify(o));
+  let J = null, NJ = null;
+  if (prev && x.joint) { J = cp(x.joint); applyCfg(J, jointCfg(s.dn, prev, y, cOwn), cOwn); }
+  if (next && next.joint) { NJ = cp(next.joint); applyCfg(NJ, jointCfg(s.dn, y, next, cNext), cNext); }
+  const s2 = Object.assign({}, s, { pipes: s.pipes.slice() });
+  s2.pipes[i] = Object.assign({}, y, { joint: J ?? null });
+  if (next) s2.pipes[i + 1] = Object.assign({}, next, { joint: NJ });
+  const out = [];
+  for (const [k, orig, nj, side] of [[i, x.joint, J, 'back'], [i + 1, next && next.joint, NJ, 'front']]) {
+    if (!nj) continue;
+    const oi = E.jointInfo(s, k), ni = E.jointInfo(s2, k);
+    const reset = jointSig(oi) !== jointSig(ni) || pipeSig(x, side) !== pipeSig(y, side);
+    let kept, dropped, joint;
+    if (reset) {
+      const r = keepAns(itemDefs(oi), itemDefs(ni), nj.ans);
+      nj.ans = r.ans; nj.judge = null; delete nj.xjudge; nj.redo = true;
+      kept = r.kept; dropped = r.dropped; joint = nj;
+    } else { joint = orig; kept = Object.keys(orig.ans || {}); dropped = []; }   // 影響しない変更：元の継手のまま（入力・判定を残す）
+    out.push({ k, no: orig.no, oldSheet: oi && oi.sheetKey, newSheet: ni && ni.sheetKey, reset, kept, dropped, answered: Object.keys(orig.ans || {}).length, oldJudge: orig.judge, joint });
+  }
+  return out;
+}
+// 取り出し側のシートの起点（丁字管の写し）を本管の丁字管 x に合わせる。No. は元の No.（oldNo）のままのときだけ。full なら管の種類・略図も
+//   取り出し側で選んだ向き（back・front・skT）は変えない
+function syncBranchStart(list, x, oldNo, full) {
+  list.forEach(r => {
+    const b0 = r.pipes[0];
+    if (!(r.branch && r.branch.pipeId === x.id && b0 && b0.branchStart)) return;
+    if (b0.no === oldNo) b0.no = E.pipeNo(x);
+    if (full) { b0.label = x.label; if (x.sketch) b0.sketch = x.sketch; else delete b0.sketch; }
+  });
+}
+// ウィザードの手順（kind＝管種、orient＝向き、joint＝継手。変更では前後の継手を1つの手順にまとめる）
+function wizSteps(w, prev, next, x) {
+  if (!w.editId) return prev ? ['kind', 'orient', 'joint'] : ['kind', 'orient'];
+  return (prev && x && x.joint) || (next && next.joint) ? ['kind', 'orient', 'joint'] : ['kind', 'orient'];
+}
+// ウィザードの対象の管と前後の管（新しい管：末尾に足す。変更：editId の管）
+function wizCtx(s, w) {
+  if (w && w.editId) { const i = s.pipes.findIndex(q => q.id === w.editId); return { i, x: s.pipes[i] || null, prev: (i > 0 && s.pipes[i - 1]) || null, next: (i >= 0 && s.pipes[i + 1]) || null }; }
+  return { i: s.pipes.length, x: null, prev: s.pipes[s.pipes.length - 1] || null, next: null };
 }
 // 割丁字管を2本目以降に登録しようとしたときは保存せず、管の種類の手順に戻す
 function wariBack() { toast('割丁字管は起点の管（1本目）として登録してください'); go({ wiz: Object.assign({}, ui.wiz, { step: 0 }) }); }
@@ -2461,12 +3043,12 @@ function chkModel() {
 }
 function vCheck() {
   const { s, p, i, ev, j } = chkModel();
-  if (!ev) return vSection();
+  if (!ev) { ui.view = 'sheet'; return vSheet(); }
   const items = ev.items, step = Math.min(ui.chk.step, items.length);
   const total = items.length;
   const head = `<div class="chk-head"><div class="chk-meta"><b>継手 ${esc(j.no)}</b><span>${esc(E.SHEETS[ev.info.sheetKey].label)}・管 ${esc(pno(ev.info.P))} → 管 ${esc(pno(ev.info.N))}</span></div>
     <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${Math.min(step, total)}"><i style="width:${(Math.min(step, total) / total) * 100}%"></i></div>
-    <div class="prog-t"><span>${step < total ? `${step + 1} / ${total}` : '判定'}</span><button class="link" data-act="cList">${ui.chk.list ? '1項目ずつ表示' : '一覧で見る'}</button></div></div>`;
+    <div class="prog-t"><span>${step < total ? `${step + 1} / ${total}` : '判定'}</span><button class="link" data-act="cList">${ui.chk.list ? '1項目ずつ表示' : '一覧で見る'}</button></div></div>${j.redo ? '<p class="note" id="c-redo">管を変更したため、判定をやり直してください。引き継いだ入力が今の管に合っているか確かめてください。</p>' : ''}`;
   if (!ev.info.valid) return bar('継手チェック', true, p.name) + `<main class="wrap">${head}<p class="warn">${ev.info.bad === 'FL_ENDS'
     ? `継手形式（フランジ）と端部（${END[ev.info.P.front]}と${END[ev.info.N.back]}）が合っていません。最後の管を登録し直してください。`
     : `前の管の端部とこの管の端部が合っていません（${END[ev.info.P.front]}と${END[ev.info.N.back]}）。向きを確認して、最後の管を登録し直してください。`}</p></main>`;
@@ -2594,14 +3176,15 @@ async function loadPack(file) {
 }
 let tplInfo = {};
 async function loadTplInfo() { for (const f of Object.keys(E.FAMILY_FILES)) { const v = await tplGet(f); tplInfo[f] = v ? { name: v.name, at: v.at } : null; } await tplCheck(); if (ui.view === 'rules') render(); }
-/* バックアップ（取り込み・戻す前の全データ。新しい3件だけ残す） */
+/* バックアップ（取り込み・戻す・削除の前の全データ。削除の前とそれ以外の組ごとに新しい3件だけ残す） */
 const BAK_KEEP = 3;
 async function bakList() { const keys = (await dbKeys('bak')).map(Number).sort((a, b) => b - a); const out = []; for (const k of keys) { const v = await dbGet('bak', k); if (v) out.push({ at: k, reason: v.reason || '', n: v.n || 0 }); } return out; }
 async function bakAdd(reason) {
   const at = Date.now();
   await dbPut('bak', at, { reason, n: S.sections.length, json: JSON.stringify(S) });
-  const keys = (await dbKeys('bak')).map(Number).sort((a, b) => b - a);
-  for (const k of keys.slice(BAK_KEEP)) await dbPut('bak', k, null);
+  // 削除の前（削除前）の組と、それ以外（取り込み前・戻す前）の組を別々に間引く（削除のバックアップで取り込み前のものが押し出されないように）
+  const all = await bakList(), del = all.filter(b => b.reason === '削除前'), other = all.filter(b => b.reason !== '削除前');
+  for (const b of del.slice(BAK_KEEP).concat(other.slice(BAK_KEEP))) await dbPut('bak', b.at, null);
   return at;
 }
 let bakInfo = null;
@@ -2611,7 +3194,7 @@ const stamp = () => { const d = new Date(); const z = n => String(n).padStart(2,
 function exportJSON() {
   const data = { app: 'jointcheck', v: 2, deviceId, deviceName, exportedAt: new Date().toISOString(), projects: S.projects, sections: S.sections, sketches: S.sketches || [], rules: S.rules || {}, kojiHist: S.kojiHist || [], kojiHidden: S.kojiHidden || [] };
   const name = `継手チェック_${fname(deviceName) || '端末'}_${stamp()}.json`;
-  return saveBlob(name, new Blob([JSON.stringify(data)], { type: 'application/json' })).then(r => { if (r) { xs.lastExportAt = Date.now(); xs.dirty = false; saveXs(); chip(); if (ui.view === 'home' || ui.view === 'project') render(); } return r; });
+  return saveBlob(name, new Blob([JSON.stringify(data)], { type: 'application/json' })).then(r => { if (r) { xs.lastExportAt = Date.now(); xs.dirty = false; saveXs(); chip(); if (ui.view === 'home' || ui.view === 'project' || ui.view === 'sheet') render(); } return r; });
 }
 // vv の比較: 'eq' | 'a'（a が新しい）| 'b'（b が新しい）| 'conc'（両方で変更）
 function vvCmp(a, b) {
@@ -2625,7 +3208,7 @@ const copyAt = () => { const d = new Date(); return `（取り込み版 ${d.getM
 /* 取り込み＝合わせる（消さない）。工事は設定だけ、チェックシートは id ごとに新旧を比べる
    同じ vv か同じ内容→そのまま／取り込む側が新しい→置き換え／端末側が新しい→端末側／両方で変更→端末側を残し、取り込む側を別名の写しで追加 */
 function mergeData(d, opt) {
-  const r = { add: 0, upd: 0, both: 0, same: 0, notes: [] };
+  const r = { add: 0, upd: 0, both: 0, same: 0, notes: [], skip: 0, back: 0, backIds: [] };
   for (const ip of d.projects) {
     const lp = proj(ip.id);
     if (!lp) { S.projects.push(ip); fps.set(ip.id, projFp(ip)); r.add++; continue; }
@@ -2641,7 +3224,14 @@ function mergeData(d, opt) {
   const pickTo = (dst, a, b) => { const o = E.outPick(a, b, fNow(dst)); if (o) dst.xlOut = o; else delete dst.xlOut; };
   for (const is of d.sections) {
     const ls = sec(is.id);
-    if (!ls) { S.sections.push(is); fps.set(is.id, secFp(is)); r.add++; continue; }
+    if (!ls) {
+      // この端末で削除したシート（opt.tomb）：戻すもの（opt.restore）だけ追加する。opt.restore が無ければ全て戻す
+      if (opt.tomb && opt.tomb.has(is.id)) {
+        if (opt.restore && !opt.restore.has(is.id)) { r.skip++; continue; }
+        S.sections.push(is); fps.set(is.id, secFp(is)); r.back++; r.backIds.push(is.id); continue;
+      }
+      S.sections.push(is); fps.set(is.id, secFp(is)); r.add++; continue;
+    }
     const same = secFp(ls) === secFp(is);
     const c = vvEmpty(ls.vv) && vvEmpty(is.vv) ? (same ? 'eq' : 'conc') : vvCmp(ls.vv, is.vv);
     if (c === 'eq' || same) { if (c !== 'eq') ls.vv = vvJoin(ls.vv, is.vv); pickTo(ls, ls.xlOut, is.xlOut); r.same++; }
@@ -2668,18 +3258,95 @@ function mergeData(d, opt) {
   return r;
 }
 async function importJSON(file) {
+  impPend = null; ui.impResult = null;   // 別のファイルを選んだときは前の確定待ちを捨てる
   let raw;
   try { raw = JSON.parse(await file.text()); } catch (e) { toast('ファイルを読み込めませんでした'); return; }
   if (!raw || !Array.isArray(raw.projects) || !Array.isArray(raw.sections)) { toast('継手チェックの書き出しファイルではありません'); return; }
   const { data: d, dropped, fixed } = normData(raw);   // 形の合わない要素は取り込まない（フランジ同士の継手は形式をフランジに直す）
-  try { await bakAdd('取り込み前'); } catch (e) { toast('取り込み前のバックアップを作れなかったため、取り込みを中止しました'); return; }
-  const r = mergeData(d, { confirmRules: () => window.confirm('判定基準がこの端末でも変更されています。取り込んだファイルの判定基準に置き換えますか？') });
-  if (dropped) r.notes.push(`壊れた ${dropped} 件は読み飛ばしました`);
-  if (fixed) r.notes.push(`フランジ同士の継手 ${fixed} 件の形式を「フランジ」に直しました（フランジの種類は大平面座形）`);
-  save();
-  ui.impResult = r; ui.expAsk = false;
-  go({ view: 'home' });
-  toast(`取り込みました（追加 ${r.add}・更新 ${r.upd}・両方残した ${r.both}・変更なし ${r.same}${dropped ? `、壊れた${dropped}件は読み飛ばしました` : ''}${fixed ? `、フランジ同士の継手${fixed}件の形式を「フランジ」に直しました（大平面座形）` : ''}）`);
+  const hits = tombHits(d.sections, S.deleted || [], S.sections);
+  if (!hits.length) return impApply({ d, dropped, fixed }, null);
+  // 削除したシートが含まれる：バックアップも S の変更もせず、ホームで戻すものを選んでもらう（既定は「削除後に他の端末で変更あり」だけ戻す）
+  const user = new Set(hits.filter(h => h.changed).map(h => h.id));
+  const have = new Set(S.sections.map(r => r.id)), tomb = new Set((S.deleted || []).map(t => t.id));
+  const nw = d.sections.filter(r => !have.has(r.id) && !tomb.has(r.id)).map(r => r.id);   // 他の端末で作った新しいシート（墓標なし）
+  impPend = { d, dropped, fixed, hits, user, nw, open: new Set() };
+  impPend.pick = impPickOf(impPend);
+  if (ui.view === 'home') { saveUI(); render(); } else go({ view: 'home' });
+  setTimeout(() => { const el = document.getElementById('imp-ask'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' }); }, 300);
+}
+// 取り込みを確定する（restore：戻す id の Set。確定待ちを通らないときは null）
+async function impApply(p, restore) {
+  delBusy = true;
+  try {
+    try { await bakAdd('取り込み前'); } catch (e) { toast('取り込み前のバックアップを作れなかったため、取り込みを中止しました'); return; }
+    if (restore && impPend !== p) return;   // 待っている間に確定待ちが捨てられた
+    const { d, dropped, fixed } = p;
+    const tomb = new Set((S.deleted || []).map(t => t.id));
+    const r = mergeData(d, { confirmRules: () => window.confirm('判定基準がこの端末でも変更されています。取り込んだファイルの判定基準に置き換えますか？'), tomb, restore });
+    // 戻さなかったものは、墓標の vv に取り込んだシートの vv を合わせる（次の取り込みで同じ版を「変更あり」としない）
+    if (restore && S.deleted) {
+      const back = new Set(r.backIds), hit = new Set(p.hits.map(h => h.id)), byId = new Map(d.sections.map(x => [x.id, x]));
+      S.deleted.forEach(t => { if (hit.has(t.id) && !back.has(t.id) && byId.has(t.id)) t.vv = vvJoin(t.vv, byId.get(t.id).vv); });
+    }
+    if (S.deleted) S.deleted = tombClean(S.deleted.filter(t => !r.backIds.includes(t.id)), S.sections);   // 戻したものの墓標を外す
+    if (dropped) r.notes.push(`壊れた ${dropped} 件は読み飛ばしました`);
+    if (fixed) r.notes.push(`フランジ同士の継手 ${fixed} 件の形式を「フランジ」に直しました（フランジの種類は大平面座形）`);
+    save();
+    ui.impResult = r; ui.expAsk = false; impPend = null;
+    go({ view: 'home' });
+    toast(`取り込みました（追加 ${r.add}・更新 ${r.upd}・両方残した ${r.both}・変更なし ${r.same}${r.skip ? `・削除済みで戻さなかった ${r.skip}` : ''}${r.back ? `・削除済みから戻した ${r.back}` : ''}${dropped ? `、壊れた${dropped}件は読み飛ばしました` : ''}${fixed ? `、フランジ同士の継手${fixed}件の形式を「フランジ」に直しました（大平面座形）` : ''}）`);
+  } finally { delBusy = false; }
+}
+// 確定待ちの行（工事・場所・日付の組。hits の並び順）
+function impGroups(P) {
+  const m = new Map();
+  P.hits.forEach(h => { const g = h.pid + '\u0001' + h.place + '\u0001' + h.date; if (!m.has(g)) m.set(g, []); m.get(g).push(h); });
+  return Array.from(m.values());
+}
+// 戻す id：利用者の選択に、墓標のある本管を足す（新しいシート nw の本管も。nw 自身は pick に入れない）
+function impPickOf(P) {
+  const hitIds = new Set(P.hits.map(h => h.id)), nw = P.nw || [];
+  const out = restoreUp(P.d.sections, new Set(Array.from(P.user).concat(nw)), hitIds);
+  nw.forEach(id => { if (!hitIds.has(id)) out.delete(id); });
+  return out;
+}
+// 戻す／戻さないを選ぶ（外すときは、その取り出し側も外す。最後に墓標のある本管を足す）
+function impSet(ids, on) {
+  const P = impPend; if (!P) return;
+  const hitIds = new Set(P.hits.map(h => h.id));
+  if (on) ids.forEach(id => { if (hitIds.has(id)) P.user.add(id); });
+  else delClosure(P.d.sections, ids).forEach(r => { P.user.delete(r.id); });
+  P.pick = impPickOf(P);
+  render();
+}
+// ホームの確認パネル（取り込むファイルに、この端末で削除したシートが含まれるとき）
+function impAsk() {
+  const P = impPend; if (!P) return '';
+  const list = P.d.sections;
+  const pjName = pid => { const p = P.d.projects.find(x => x.id === pid) || proj(pid); return (p && p.name) || '（工事名未入力）'; };
+  const plName = (pid, k) => { const pl = placeTree(list.filter(r => r.projectId === pid), { all: true }).find(x => x.key === k); return (pl && pl.name) || '（場所未入力）'; };
+  // シートの名前：取り込む側の同じ場所・同じ日付の組の中で runNames（同じ名前には番号）。管の本数も添える
+  const byId = new Map(list.map(r => [r.id, r])), nm = new Map();
+  impGroups(P).forEach(hs => {
+    const pl = placeTree(list.filter(r => r.projectId === hs[0].pid), { all: true }).find(x => x.key === hs[0].place);
+    const dy = pl && pl.days.find(x => x.date === hs[0].date);
+    if (dy) runNames(dy.sheets).forEach((n, k) => nm.set(dy.sheets[k].id, n));
+  });
+  const shName = h => { const r = byId.get(h.id); return `${nm.get(h.id) || (r ? runName(r, 0) : (h.br ? '取り出し：' : '') + (h.zumen || 'チェックシート'))}（管 ${r ? r.pipes.length : 0}本）`; };
+  const rows = impGroups(P).map((hs, gi) => {
+    const n = hs.filter(h => P.pick.has(h.id)).length, ch = hs.filter(h => h.changed).length, at = Math.max(...hs.map(h => h.at || 0));
+    return `<li><p>${esc(pjName(hs[0].pid))}・${esc(plName(hs[0].pid, hs[0].place))}・${esc(hs[0].date ? E.wareki(hs[0].date) : '日付なし')}　${hs.length}枚（削除 ${esc(at ? fmtAt(at) : '日時不明')}）</p>
+      ${ch ? `<p class="warn">削除後に他の端末で変更あり ${ch}枚</p>` : ''}
+      <div class="seg"><button class="${n === 0 ? 'on' : ''}" data-act="impPick" data-g="${gi}" data-v="0">戻さない</button><button class="${n === hs.length ? 'on' : ''}" data-act="impPick" data-g="${gi}" data-v="1">戻す</button></div>
+      <details data-g="${gi}" ${P.open && P.open.has(gi) ? 'open' : ''}><summary>シートごとに選ぶ</summary>${hs.map(h => `<label><input type="checkbox" data-act="impPickOne" data-id="${esc(h.id)}" ${P.pick.has(h.id) ? 'checked' : ''}> ${esc(shName(h))}${h.changed ? '（削除後に他の端末で変更あり）' : ''}</label>`).join('<br>')}</details></li>`;
+  }).join('');
+  const auto = Array.from(P.pick).some(id => !P.user.has(id));
+  return `<section class="panel" id="imp-ask"><h2>削除したチェックシートが含まれています</h2>
+    <p class="hint">取り込むファイルに、この端末で削除したチェックシートが ${P.hits.length}枚あります。戻すものを選んでから「取り込む」を押してください。選ばなかったものは取り込みません（ほかの記録は通常どおり合わせます）。</p>
+    <ul>${rows}</ul>
+    <div class="btns"><button class="btn" data-act="impNone">全て戻さない</button><button class="btn" data-act="impAll">全て戻す</button></div>
+    ${auto ? '<p class="note">取り出し側を戻すため、その本管も戻します。</p>' : ''}
+    <div class="btns"><button class="btn btn-primary" data-act="impGo">取り込む</button><button class="btn" data-act="impCancel">やめる</button></div></section>`;
 }
 async function restoreBak(at) {
   const v = await dbGet('bak', at); if (!v) { toast('バックアップが見つかりません'); return; }
@@ -2715,8 +3382,8 @@ function vSettings() {
       <p class="note">前回の書き出し: ${esc(fmtAt(xs.lastExportAt))}${xs.dirty ? '（その後に変更あり）' : ''}</p>
       <div class="btns"><button class="btn btn-primary" data-act="export">書き出す</button><button class="btn" data-act="import">取り込む</button></div>
       <input type="file" id="importFile" hidden></section>
-    <section class="panel"><h2>取り込み前のバックアップ</h2>
-      <p class="hint">取り込みや「戻す」の直前の全データを、この端末に新しい ${BAK_KEEP} 件まで残しています。「この状態に戻す」を押すと、今の全データをその時点の内容に置き換えます（置き換える前の状態もバックアップに残します）。</p>
+    <section class="panel"><h2>自動のバックアップ</h2>
+      <p class="hint">取り込み・削除・「戻す」の直前の全データを、この端末に残しています（取り込み・戻すの前を新しい ${BAK_KEEP} 件、削除の前を新しい ${BAK_KEEP} 件）。「この状態に戻す」を押すと、今の全データをその時点の内容に置き換えます（その後の変更も戻ります。置き換える前の状態もバックアップに残します）。</p>
       ${bakInfo === null ? '<p class="hint">読み込み中…</p>' : bakInfo.length ? `<ul class="files bak-list">${bakInfo.map(b => `<li><div><b>${esc(fmtAt(b.at))}</b><span>${esc(b.reason)}・チェックシート ${b.n} 件</span></div>
         ${ui.bakAsk === b.at ? `<div class="btns"><button class="btn btn-sm btn-danger" data-act="bakRestore" data-at="${b.at}">置き換える</button><button class="btn btn-sm" data-act="bakCancel">やめる</button></div>` : `<button class="btn btn-sm" data-act="bakAsk" data-at="${b.at}">この状態に戻す</button>`}</li>`).join('')}</ul>` : '<p class="hint">まだありません。</p>'}</section>
   </main>`;
@@ -2772,7 +3439,8 @@ function vExport() {
   const sts = ss.map(s => E.outState(s.xlOut, outFp(p, s)));   // 出力済みの状態（'new' | 'done' | 'changed'）
   let undone = 0; chosen.forEach(s => s.pipes.forEach((x, i) => { if (i && x.joint && !x.joint.judge) undone++; }));
   return bar('チェックシートを作成', true, p.name) + `<main class="wrap">
-    ${ss.length > 1 || ss.some(s => s.xlOut) ? `<section class="panel"><h2>出力する範囲</h2>${sts.includes('done') ? '<p class="hint" id="exp-note">出力済みで、その後に変更のないチェックシートは、はじめはチェックを外しています。</p>' : ''}${ss.map((s, k) => `<label class="chk"><input type="checkbox" data-act="expSel" data-id="${esc(s.id)}" ${sel[s.id] !== false ? 'checked' : ''}> ${esc(runName(s, k))}（管 ${s.pipes.length}本）${outPill(s, sts[k])}</label>`).join('')}</section>` : ''}
+    ${ss.length > 1 || ss.some(s => s.xlOut) ? `<section class="panel"><h2>出力する範囲</h2>${sts.includes('done') ? '<p class="hint" id="exp-note">出力済みで、その後に変更のないチェックシートは、はじめはチェックを外しています。</p>' : ''}${placeTree(ss, { all: true }).map(pl => `<h3>${esc(pl.name || '（場所未入力）')}</h3>${pl.days.flatMap(d => d.sheets).map(s => { const k = ss.indexOf(s);
+      return `<label class="chk"><input type="checkbox" data-act="expSel" data-id="${esc(s.id)}" ${sel[s.id] !== false ? 'checked' : ''}> ${esc(E.wareki(s.date) || '日付未入力')} ${esc(runName(s, k))}（管 ${s.pipes.length}本）${outPill(s, sts[k])}</label>`; }).join('')}`).join('')}</section>` : ''}
     ${undone ? `<p class="warn">判定が未確定の継手が ${undone} か所あります。入力済みの欄だけ記入し、判定欄は空欄で出力します。</p>` : ''}
     <section class="panel"><h2>作成されるファイル</h2>
       ${Object.keys(plan).length ? `<ul class="files">${Object.entries(plan).map(([f, pages]) => `<li><div><b>${famName[f]}</b><span>${pages.length}シート：${pages.map(x => esc(x.base)).join('、')}</span></div>
@@ -2846,7 +3514,7 @@ function makeSample() {
   const p = { id: pid, name: '（サンプル）配水管布設替工事', worker: '（例）配管 太郎', kTorque: '', gxMode: 'a', dashNA: true, updatedAt: Date.now() };
   const J = (no, x) => Object.assign({ form: 'GX', no: String(no), ans: {}, judge: null, remark: '', liner: null }, x || {});
   const s = { id: sid, projectId: pid, pipes: [
-    { id: uid(), no: '1', kind: 'fitting', label: '仕切弁', back: '挿', front: '受', joint: null },
+    { id: uid(), no: '1', kind: 'fitting', label: '仕切弁', back: '受', front: '受', joint: null },
     { id: uid(), no: '2', kind: 'straight', label: '①', back: '挿', front: '受', joint: J(1) },
     { id: uid(), no: '3', kind: 'straight', label: '①', back: '挿', front: '受', joint: J(2, { liner: false }) },
     { id: uid(), no: '4', kind: 'fitting', label: '45°曲管', back: '挿', front: '受', joint: J(3, { liner: false }) },
@@ -2856,20 +3524,52 @@ function makeSample() {
   s.pipes[3].joint.ans = { tobu: '有', seiso: 'OK', mizo: 'OK' };
   Object.assign(s, { koji: p.name, zumen: '工事場所１（例）', dn: 150, date: today(), hdrDone: true });
   S.projects.push(p); S.sections.push(s); save(pid);
-  go({ view: 'project', pid, sid });
+  go({ view: 'sheet', pid, sid, place: placeOfIn(S.sections, s), date: s.date });
 }
 
 /* ---------- 描画 ---------- */
-// 画面の状態（sessionStorage）が今のデータと合わないとき（管が消えた・継手が無い など）は工事の画面へ戻す
+// 画面の状態（sessionStorage）が今のデータと合わないとき（管が消えた・継手が無い・場所が無い など）は1つ上の画面へ戻す
 function checkUI() {
-  const v = ui.view, s = sec(ui.sid);
-  const toProject = () => { ui.view = s ? 'project' : 'home'; if (s) ui.pid = s.projectId; ui.chk = null; ui.wiz = null; saveUI(); };
-  if (v === 'check') {
+  const s = sec(ui.sid);
+  // シートが無いとき（削除した・ほかのタブで消えた）：その場所が残っていれば場所の画面、無ければ工事の画面
+  const plLeft = () => !!proj(ui.pid) && typeof ui.place === 'string' && placeTree(secsOf(ui.pid)).some(x => x.key === ui.place);
+  const toSheet = () => {
+    if (s) { ui.view = 'sheet'; ui.pid = s.projectId; }
+    else if (plLeft()) { ui.view = 'place'; ui.date = null; ui.sid = null; }
+    else { ui.view = proj(ui.pid) ? 'project' : 'home'; ui.place = null; ui.date = null; }
+    ui.chk = null; ui.wiz = null; saveUI();
+  };
+  if (ui.view === 'check') {
     const c = ui.chk, i = c && c.i, x = s && Number.isInteger(i) && i > 0 ? s.pipes[i] : null;
-    if (!x || !x.joint || !proj(s.projectId)) return toProject();
+    if (!x || !x.joint || !proj(s.projectId)) return toSheet();
     if (!Number.isInteger(c.step) || c.step < 0) c.step = 0;
-  } else if (v === 'wizard') { if (!s || !ui.wiz || !proj(s.projectId)) toProject(); }
-  else if (v === 'section') { if (!s) toProject(); }
+    return;
+  }
+  if (ui.view === 'wizard') {
+    if (!s || !ui.wiz || !proj(s.projectId)) return toSheet();
+    // 変更中の管が無くなった（ほかのタブで削除など）・取り出し側の起点なら、シートの画面へ
+    if (ui.wiz.editId) { const x = s.pipes.find(q => q.id === ui.wiz.editId); if (!x || x.branchStart) return toSheet(); }
+    const c = wizCtx(s, ui.wiz), n = wizSteps(ui.wiz, c.prev, c.next, c.x).length;
+    if (!(ui.wiz.step < n)) { ui.wiz.step = Math.max(0, n - 1); saveUI(); }   // 手順の数を超えた手順は最後の手順に寄せる
+    return;
+  }
+  if (ui.view === 'section') { ui.view = 'sheet'; saveUI(); }   // 旧い画面名
+  const v = ui.view, v0 = v;
+  if (v === 'sheet') {
+    if (!s && plLeft()) { ui.view = 'place'; ui.date = null; ui.sid = null; }
+    else if (!s || !proj(s.projectId)) ui.view = proj(ui.pid) ? 'project' : 'home'; else ui.pid = s.projectId;
+  }
+  else if (v === 'project') { if (!proj(ui.pid)) ui.view = 'home'; }
+  else if (v === 'place' || v === 'day') {
+    // 場所未入力の場所は key が ''（'' を「無い」と扱わない）
+    const pl = !proj(ui.pid) ? null : typeof ui.place === 'string' ? placeTree(secsOf(ui.pid)).find(x => x.key === ui.place) : null;
+    if (!proj(ui.pid)) ui.view = 'home';
+    else if (!pl) ui.view = 'project';
+    else if (v === 'day' && !(typeof ui.date === 'string' && pl.days.some(d => d.date === ui.date))) ui.view = 'place';
+  }
+  // 工事の画面へ落としたときは、無くなった場所・日付を残さない
+  if (ui.view !== v0 && ui.view === 'project') { ui.place = null; ui.date = null; }
+  if (ui.view !== v0) saveUI();
 }
 function render() {
   skReg = [];
@@ -2878,7 +3578,9 @@ function render() {
     checkUI();
     const v = ui.view;
     if (v === 'project' && proj(ui.pid)) html = vProject();
-    else if (v === 'section' && sec(ui.sid)) html = vSection();
+    else if (v === 'place' && proj(ui.pid)) html = vPlace();
+    else if (v === 'day' && proj(ui.pid)) html = vDay();
+    else if (v === 'sheet' && sec(ui.sid) && proj(sec(ui.sid).projectId)) html = vSheet();
     else if (v === 'wizard' && sec(ui.sid) && ui.wiz) html = vWizard();
     else if (v === 'check' && sec(ui.sid) && ui.chk) html = vCheck();
     else if (v === 'export' && proj(ui.pid) && ui.exp) html = vExport();
@@ -2916,6 +3618,8 @@ document.addEventListener('toggle', e => {
 }, true);
 document.addEventListener('input', e => {
   const t = e.target;
+  if (t.id === 'np-name') { ui.npName = t.value; saveUI(); return; }
+  if (/^pl-(zumen|dn|date)$/.test(t.id)) { ui.plForm = Object.assign({}, ui.plForm, { [t.id.slice(3)]: t.value }); saveUI(); return; }
   if (t.id === 'devName') { deviceName = t.value.trim() || guessDevice(); try { localStorage.setItem(DEV_KEY + '.name', t.value.trim()); } catch (e2) {} return; }
   if (t.dataset.bind) {
     const [obj, k] = bindTarget(t.dataset.bind); if (!obj) return;
@@ -2923,15 +3627,14 @@ document.addEventListener('input', e => {
     if (t.dataset.bind === 'w.label') { ui.wiz.skOk = false; ui.wiz.skT = null; }
     if (t.dataset.bind === 'w.label' && ui.wiz.sketch) { ui.wiz.sketch = null; document.querySelectorAll('.skb.on').forEach(x => x.classList.remove('on')); }
     if (t.dataset.bind === 'w.label') step0Btn();
-    if (t.dataset.bind === 'w.no') { const el = $('#w-no-dup'); if (el) el.hidden = !dupNo(pidNow(), t.value, sec(ui.sid).date); }
+    if (t.dataset.bind === 'w.no') { const el = $('#w-no-dup'); if (el) el.hidden = !dupNo(sec(ui.sid), t.value, sec(ui.sid).date, ui.wiz.editId); }
     if (t.dataset.bind === 'w.prevDay') {   // 配管日の欄があるのは日付起点のときだけ
       const el = $('#w-no-date'); if (el) el.textContent = E.prevDayText(t.value);
       step0Btn();
     }
     if (t.dataset.bind.startsWith('w.')) { saveUI(); return; }
     save(pidNow());
-    if (t.dataset.bind === 'p.name') { const sc = sec(ui.sid); if (sc && !sc.hdrDone) { sc.koji = t.value; const k = document.getElementById('s-koji'); if (k) k.value = t.value; } }
-    if (t.dataset.bind === 's.zumen' || t.dataset.bind === 's.koji' || t.dataset.bind === 'p.name') { const sc = sec(ui.sid), btn = document.querySelector('[data-act="doneHdr"]'); if (btn) btn.disabled = !(sc.zumen && sc.koji); }
+    if (t.dataset.bind === 's.zumen' || t.dataset.bind === 's.koji') { const sc = sec(ui.sid), btn = document.querySelector('[data-act="doneHdr"]'); if (btn) btn.disabled = !(sc.zumen && (sc.koji || (proj(sc.projectId) || {}).name)); }
     return;
   }
   if (t.dataset.pcut !== undefined) { setPipeLen(+t.dataset.pcut, t.value, false); return; }
@@ -2984,20 +3687,37 @@ document.addEventListener('keydown', e => {
     if (k < all.length - 1) all[k + 1].focus(); else e.target.blur();
   }
 });
+// 取り込みの確認パネルの <details> の開閉を覚える（チェックのたびの render() で閉じないように）。toggle は伝わらないので捕捉で受ける
+document.addEventListener('toggle', e => {
+  const el = e.target;
+  if (!impPend || !el || el.tagName !== 'DETAILS' || el.dataset.g == null || !el.closest('#imp-ask')) return;
+  if (!impPend.open) impPend.open = new Set();
+  if (el.open) impPend.open.add(+el.dataset.g); else impPend.open.delete(+el.dataset.g);
+}, true);
 document.addEventListener('change', e => {
   const t = e.target, a = t.dataset.act;
   if (a === 'toggleDash') { proj(ui.pid).dashNA = t.checked; save(ui.pid); }
+  if (t.id === 'p-name') {   // 工事名の変更は確定したとき（change）に1回だけ。シートの工事名へ反映するかは確かめる
+    const p = proj(ui.pid); if (!p) return;
+    const old = p.name || '', nw = t.value.trim();
+    if (nw === old) return;
+    if (!nw) { toast('工事名は空にできません'); t.value = old; return; }
+    const ids = kojiTargets(S.sections, p.id, old);
+    if (ids.length && window.confirm(`この工事のチェックシート ${ids.length} 枚の工事名（Excelの見出し）も「${nw}」に変えますか？（出力済みのシートは「出力後に変更あり」になります）`)) ids.forEach(id => { const sc = sec(id); if (sc) sc.koji = nw; });
+    p.name = nw; rememberKoji(nw); save(p.id); render();
+  }
   if (t.dataset.pday !== undefined) {   // 起点の管の配管日を変える（取り出し側の起点の No. の写しも追従させる）
     const s = sec(ui.sid), x = s && s.pipes[+t.dataset.pday];
     if (x && x.prevDay && /^\d{4}-\d{2}-\d{2}$/.test(t.value)) {
       const old = E.pipeNo(x); x.prevDay = t.value;
-      S.sections.forEach(r => { const b0 = r.pipes[0]; if (r.branch && r.branch.pipeId === x.id && b0 && b0.branchStart && b0.no === old) b0.no = E.pipeNo(x); });
+      syncBranchStart(S.sections, x, old, false);
       save(s.projectId);
     }
     render();
   }
   if (a === 'bNA') { const { s, j } = chkModel(); j.ans.b = Object.assign({}, j.ans.b, { na: t.checked }); save(s.projectId); render(); }
   if (a === 'expSel') { ui.exp.sel[t.dataset.id] = t.checked; ui.exp.files = null; render(); }
+  if (a === 'impPickOne' && impPend && !delBusy) impSet([t.dataset.id], t.checked);
   if (t.id === 'tplFile' && t.files[0]) {
     const f = t.files[0], fam = ui.tplFam; t.value = '';
     f.arrayBuffer().then(async buf => {
@@ -3024,16 +3744,52 @@ document.addEventListener('change', e => {
   }
   if (t.tagName === 'SELECT' && t.dataset.bind) render();
 });
+// シートを開く（場所・日付もシートから決める）
+function openSheetOf(sc) { go({ view: 'sheet', pid: sc.projectId, sid: sc.id, place: placeOfIn(S.sections, sc), date: sc.date || '' }); }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   if (b.tagName === 'INPUT') return;
   if (histPend) return;   // 履歴を戻している途中（二重の登録などを防ぐ）
+  if (delBusy) return;    // 削除・取り込みの確定の途中（二重押しを防ぐ）
   const a = b.dataset.act, d = b.dataset;
   const A = {
     // 1つ前の画面へ（戻れる履歴があれば history.go で戻る。無ければ今の履歴を置き換える）
     back() { go(backTarget()); },
-    newProject() { const id = uid(); const base = S.projects.filter(x => !/サンプル/.test(x.name || '')).sort((a, b) => (a.createdAt || a.updatedAt || 0) - (b.createdAt || b.updatedAt || 0))[0] || {};
-      S.projects.push({ id, name: base.name || '', worker: base.worker || '', kTorque: base.kTorque || '', gxMode: base.gxMode || 'a', dashNA: base.dashNA !== false, createdAt: Date.now(), updatedAt: Date.now() }); save(id); go({ view: 'project', pid: id, sid: null }); setTimeout(() => { const el = $(base.name ? '#s-zumen' : '#s-koji'); if (el && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) el.focus(); }, 50); },
+    newProject() { ui.npOpen = true; ui.npName = ''; saveUI(); render(); setTimeout(() => { const el = $('#np-name'); if (el) el.focus(); }, 50); },
+    mkProject() {
+      const el = $('#np-name'), name = ((el ? el.value : ui.npName) || '').trim();
+      if (!name) { toast('工事名を入力してください'); if (el) el.focus(); return; }
+      const ex = S.projects.find(x => placeKey(x.name) === placeKey(name));
+      if (ex) { ui.npOpen = false; ui.npName = ''; go({ view: 'project', pid: ex.id, sid: null, place: null, date: null, infoOpen: null }); toast('同じ工事名の工事を開きました'); return; }
+      const id = uid(); const base = S.projects.filter(x => !/サンプル/.test(x.name || '')).sort((a, b) => (a.createdAt || a.updatedAt || 0) - (b.createdAt || b.updatedAt || 0))[0] || {};
+      S.projects.push({ id, name, worker: base.worker || '', kTorque: base.kTorque || '', gxMode: base.gxMode || 'a', dashNA: base.dashNA !== false, createdAt: Date.now(), updatedAt: Date.now() });
+      rememberKoji(name); save(id); ui.npOpen = false; ui.npName = '';
+      go({ view: 'project', pid: id, sid: null, place: null, date: null, infoOpen: null });
+    },
+    cancelForm() { ui.npOpen = ui.plOpen = ui.nsOpen = false; ui.plForm = null; saveUI(); render(); },
+    newPlace() { ui.plOpen = true; ui.plForm = null; saveUI(); render(); setTimeout(() => { const el = $('#pl-zumen'); if (el) el.focus(); }, 50); },
+    mkPlace() {
+      const p = proj(ui.pid); if (!p) return;
+      const v = id => ($('#' + id) || {}).value || '', zumen = v('pl-zumen').trim();
+      if (!zumen) { toast('工事場所（図面No.・測点）を入力してください'); return; }
+      const k = placeKey(zumen);
+      if (placeTree(secsOf(p.id)).some(x => x.key === k)) { ui.plOpen = false; ui.plForm = null; go({ view: 'place', place: k, date: null }); toast('同じ工事場所を開きました'); return; }
+      const id = uid(), date = v('pl-date') || today();
+      S.sections.push({ id, projectId: p.id, pipes: [], koji: p.name || '', zumen, dn: +v('pl-dn') || 150, date, hdrDone: true });
+      save(p.id); ui.plOpen = false; ui.plForm = null;
+      go({ view: 'sheet', pid: p.id, sid: id, place: k, date });
+    },
+    newSheet() {
+      const cur = ui.view === 'sheet' ? sec(ui.sid) : null, pid = cur ? cur.projectId : ui.pid, p = proj(pid); if (!p) return;
+      const k = cur ? placeOfIn(S.sections, cur) : ui.place, pl = placeTree(secsOf(pid)).find(x => x.key === k); if (!pl || !k) return;
+      const v = id => ($('#' + id) || {}).value || '', date = v('ns-date') || today(), dn = +v('ns-dn') || 150;
+      ui.nsOpen = false;
+      // 同じ場所・同じ日付の空のシート（本管）があれば、作らずにそれを開く
+      const ex = secsOf(pid).find(r => placeOfIn(S.sections, r) === k && (r.date || '') === date && !r.branch && !r.pipes.length);
+      if (ex) { if (+ex.dn !== dn) { ex.dn = dn; save(pid); } openSheetOf(ex); toast('同じ日付の空のチェックシートを開きました'); return; }
+      const nw = { id: uid(), projectId: pid, pipes: [], koji: p.name || '', zumen: placeZumen(S.sections, pl), dn, date, hdrDone: true };
+      S.sections.push(nw); save(pid); openSheetOf(nw);
+    },
     sample: makeSample,
     askBranch() { ui.brFor = d.id; ui.brForm = {}; render(); },
     cancelBranch() { ui.brFor = null; render(); },
@@ -3043,27 +3799,37 @@ document.addEventListener('click', e => {
       const be = teeBranchEnd(x), v = id => ($('#' + id) || {}).value || '';
       const zumen = v('br-zumen').trim(); if (!zumen) { toast('図面No.・測点を入力してください'); return; }
       const no = toHalf(v('br-no')); if (!no) { toast('取り出し側の最初の管No.を入力してください'); const el = $('#br-no'); if (el) el.focus(); return; }
-      const dup = dupNo(s.projectId, no, v('br-date') || today());
+      const dup = dupNo(s, no, v('br-date') || today());   // 取り出し側は本管と同じ場所
       const id = uid();
       const start = Object.assign({ id: uid(), no: E.pipeNo(x), joint: null }, brStart(x, be, (ui.brForm || {}).skV));
       delete start._form; if (!x.sketch) delete start.sketch;
       S.sections.push({ id, projectId: s.projectId, koji: s.koji || proj(s.projectId).name || '', zumen, dn: +toHalfNum(v('br-dn')) || s.dn, date: v('br-date') || today(), hdrDone: true,
         branch: { fromSid: s.id, pipeId: x.id, firstNo: no }, pipes: [start] });
-      ui.brFor = null; ui.brForm = null; save(s.projectId); ui.sid = id; saveUI(); render(); window.scrollTo(0, 0);
-      toast(dup ? `取り出し側のチェックシートを作成しました（管No. ${no} は同じ工事で既に使われています）` : '取り出し側のチェックシートを作成しました');
+      ui.brFor = null; ui.brForm = null; save(s.projectId); ui.sid = id; ui.place = placeOfIn(S.sections, sec(id)); ui.date = sec(id).date; saveUI(); render(); window.scrollTo(0, 0);
+      toast(dup ? `取り出し側のチェックシートを作成しました（管No. ${no} は同じ工事場所・同じ日付で既に使われています）` : '取り出し側のチェックシートを作成しました');
     },
-    openProject() { go({ view: 'project', pid: d.id, sid: null, infoOpen: null }); },
-    pickRun() { ui.sid = d.id; ui.editHdr = false; ui.brFor = null; ui.brForm = null; saveUI(); render(); },
-    newRun() { const id = uid(); const cur = sec(ui.sid); S.sections.push({ id, projectId: ui.pid, pipes: [], koji: (cur && cur.koji) || proj(ui.pid).name || '', zumen: '', dn: cur ? cur.dn : 150, date: today() }); save(ui.pid); ui.sid = id; ui.editHdr = false; ui.brFor = null; ui.brForm = null; saveUI(); render(); window.scrollTo(0, 0); setTimeout(() => { const el = $('#s-zumen'); if (el) el.focus(); }, 50); },
-    doneHdr() { const s = sec(ui.sid); const pj = proj(s.projectId); if (!s.zumen || !s.koji) return; if (!pj.name) { ui.infoOpen = false; saveUI(); } pj.name = s.koji; rememberKoji(s.koji); if (!s.dn) s.dn = 150; if (!s.date) s.date = today(); s.hdrDone = true; ui.editHdr = false; save(s.projectId); render(); },
+    openProject() { go({ view: 'project', pid: d.id, sid: null, place: null, date: null, infoOpen: null }); },
+    openPlace() { go({ view: 'place', place: d.k, date: null }); },
+    openDay() { go({ view: 'day', date: d.d }); },
+    openSheet() { const sc = sec(d.id); if (sc) openSheetOf(sc); },
+    pickRun() { const sc = sec(d.id); if (sc) openSheetOf(sc); },
+    newRun() { ui.nsOpen = true; saveUI(); render(); },
+    doneHdr() {
+      const s = sec(ui.sid); const pj = proj(s.projectId); if (!s.zumen || !(s.koji || pj.name)) return;
+      const k0 = ui.place;
+      s.koji = s.koji || pj.name;
+      if (!pj.name) { pj.name = s.koji; ui.infoOpen = false; }   // 工事名が空の旧い工事だけ、シートの工事名を入れる（上書きはしない）
+      rememberKoji(s.koji); if (!s.dn) s.dn = 150; if (!s.date) s.date = today(); s.hdrDone = true; ui.editHdr = false;
+      const k = placeOfIn(S.sections, s); ui.place = k; ui.date = s.date || '';
+      if (typeof k0 === 'string' && k0 !== k) toast(`工事場所「${placeName(s.zumen)}」に移しました`);
+      save(s.projectId); saveUI(); render();
+    },
     editHdr() { ui.editHdr = true; render(); },
     delKoji() { S.kojiHist = (S.kojiHist || []).filter(x => x !== d.v); S.kojiHidden = Array.from(new Set((S.kojiHidden || []).concat([d.v]))); save(); render(); toast(`「${d.v}」を履歴から消しました`); },
-    pickKoji() { const sc = sec(ui.sid); if (d.t === 's' && sc) { sc.koji = d.v; save(sc.projectId); } render(); const z = $('#s-zumen'); if (z && !z.value) z.focus(); },
+    pickKoji() {
+      if (d.t === 'np') { ui.npName = d.v; saveUI(); render(); const el = $('#np-name'); if (el) el.focus(); return; }
+      const sc = sec(ui.sid); if (d.t === 's' && sc) { sc.koji = d.v; save(sc.projectId); } render(); const z = $('#s-zumen'); if (z && !z.value) z.focus(); },
     setP() { proj(ui.pid)[d.k] = d.v; save(ui.pid); render(); },
-    newSection() { const id = uid(); S.sections.push({ id, projectId: ui.pid, zumen: '', dn: 150, form: 'GX', flType: 'P', date: today(), pipes: [] }); save(ui.pid); go({ view: 'section', sid: id }); setTimeout(() => { const el = $('#s-zumen'); if (el && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) el.focus(); }, 50); },
-    openSection() { go({ view: 'section', sid: d.id, editSec: false }); },
-    setS() { const s = sec(ui.sid); s[d.k] = d.v; if (d.k === 'form' && !DN[d.v].includes(+s.dn)) s.dn = DN[d.v][2]; save(s.projectId); render(); },
-    editSec() { ui.editSec = true; render(); }, doneSec() { ui.editSec = false; render(); },
     askDelProject() { $('#delP').hidden = false; $('#delP').scrollIntoView({ block: 'center' }); },
     askDelPipe() { $('#delPipe').hidden = false; $('#delPipe').scrollIntoView({ block: 'center' }); },
     cancelDel() { document.querySelectorAll('.confirm').forEach(x => x.hidden = true); },
@@ -3072,17 +3838,29 @@ document.addEventListener('click', e => {
     cancelDelHome() { ui.delAsk = null; render(); },
     delHome() { removeProject(d.id); ui.delAsk = null; render(); toast('工事を削除しました'); },
     delPipe() { const s = sec(ui.sid); s.pipes.pop(); save(s.projectId); render(); toast('最後の管を削除しました'); },
+    // 工事場所・日付・チェックシートの削除（画面の中で確認してから）
+    askDelPlace() { delAsk({ t: 'place', k: d.k }); },
+    askDelDay() { delAsk({ t: 'day', k: ui.place, d: d.d }); },
+    askDelSheet() { delAsk({ t: 'sheet', id: d.id }); },
+    delCancel() { ui.delQ = null; saveUI(); render(); },
+    delGo() { doDelete(); },
     export() { exportJSON(); },
     expLater() { ui.expAsk = false; saveUI(); render(); },
     import() { $('#importFile').click(); },
     impClose() { ui.impResult = null; saveUI(); render(); },
+    // 取り込みの確定待ち（削除したシートを戻すか）
+    impPick() { if (!impPend) return; const g = impGroups(impPend)[+d.g]; if (g) impSet(g.map(h => h.id), d.v === '1'); },
+    impAll() { if (impPend) impSet(impPend.hits.map(h => h.id), true); },
+    impNone() { if (impPend) impSet(impPend.hits.map(h => h.id), false); },
+    impGo() { if (impPend) impApply(impPend, impPend.pick); },
+    impCancel() { impPend = null; render(); toast('取り込みをやめました'); },
     toSettings() { ui.from = ui.view; go({ view: 'settings' }); loadBakInfo(); },
     bakAsk() { ui.bakAsk = +d.at; render(); },
     bakCancel() { ui.bakAsk = null; render(); },
     bakRestore() { ui.bakAsk = null; restoreBak(+d.at); },
     packPick() { ui.setupErr = null; $('#packFile').click(); },
     setupSkip() { ui.tplSkip = true; go({ view: 'home' }); },
-    toExport() { go({ view: 'export', exp: expInit(ui.pid) }); },
+    toExport() { go({ view: 'export', from: ui.view === 'sheet' ? 'sheet' : 'project', exp: expInit(ui.pid) }); },
     build: buildFiles,
     saveFile() {
       if (!built[d.f]) { ui.exp.files = null; render(); toast('もう一度「Excelファイルを作成」を押してください'); return; }
@@ -3090,11 +3868,17 @@ document.addEventListener('click', e => {
       saveBlob(`継手チェックシート_${fname(p.name) || '工事'}_${nm}_${today().replace(/-/g, '')}.xlsx`, built[d.f]).then(ok => { if (ok) markOut(m, d.f); });
     },
     newPipe() { const s = sec(ui.sid); go({ view: 'wizard', wiz: newWizard(s) }); },
-    wKind() { const w = ui.wiz, was = w.kind; w.kind = d.v;
-      if (was !== 'existing' && d.v === 'existing') w.no = ''; else if (was === 'existing' && d.v !== 'existing') w.no = E.nextPipeNo(sec(ui.sid));   // 既設管の No. は任意（初期値は空）
-      ui.wiz.tobuOk = false; ui.wiz.tobu = null; ui.wiz.skOk = false; ui.wiz.skT = null; w.label = PRESETS[d.v][0] || ''; w.sketch = null; autoOrient(w, sec(ui.sid).pipes.slice(-1)[0]); saveUI(); render(); },
+    editPipe() {   // 登録済みの管を変更する（取り出し側の起点は変更しない）
+      const s = sec(ui.sid); if (!s) return; const i = s.pipes.findIndex(q => q.id === d.id);
+      if (i < 0 || s.pipes[i].branchStart) return;
+      go({ view: 'wizard', wiz: editWizard(s, i) });
+    },
+    wKind() { const w = ui.wiz, was = w.kind, c = wizCtx(sec(ui.sid), w); w.kind = d.v;
+      if (w.editId) { if (was !== 'existing' && d.v === 'existing') w.no = ''; else if (was === 'existing' && d.v !== 'existing') w.no = c.x ? c.x.no : ''; }   // 変更：既設管から戻すときは元の No.
+      else if (was !== 'existing' && d.v === 'existing') w.no = ''; else if (was === 'existing' && d.v !== 'existing') w.no = E.nextPipeNo(sec(ui.sid));   // 既設管の No. は任意（初期値は空）
+      ui.wiz.tobuOk = false; ui.wiz.tobu = null; ui.wiz.skOk = false; ui.wiz.skT = null; w.label = PRESETS[d.v][0] || ''; w.sketch = null; autoOrient(w, c.prev, c.next, c.x); saveUI(); render(); },
     wSketch() { ui.wiz.sketch = JSON.parse(d.v); saveUI(); render(); },
-    wType() { ui.wiz.sketch = JSON.parse(d.v); ui.wiz.label = d.l; ui.wiz.skOk = false; ui.wiz.skT = null; autoOrient(ui.wiz, sec(ui.sid).pipes.slice(-1)[0]); saveUI(); render(); },
+    wType() { ui.wiz.sketch = JSON.parse(d.v); ui.wiz.label = d.l; ui.wiz.skOk = false; ui.wiz.skT = null; const c = wizCtx(sec(ui.sid), ui.wiz); autoOrient(ui.wiz, c.prev, c.next, c.x); saveUI(); render(); },
     toRules() { ui.from = ui.view; go({ view: 'rules' }); loadTplInfo(); },
     ruleAdd() { const r = E.getRules().find(x => x.id === d.id); r.rows.push(r.rows.length ? r.rows[r.rows.length - 1].slice() : Array((r.kind === 'byDn' ? 1 : 2) + r.cols.length).fill('')); ruleChanged(d.id); render(); },
     ruleDel() { const r = E.getRules().find(x => x.id === d.id); r.rows.splice(+d.i, 1); ruleChanged(d.id); render(); },
@@ -3105,9 +3889,11 @@ document.addEventListener('click', e => {
     wAngle() { const c = ui.wiz.sketch && ui.wiz.sketch.id === 'bend' ? ui.wiz.sketch : { t: 'std', id: 'bend' }; ui.wiz.sketch = Object.assign({}, c, { angle: d.v }); saveUI(); render(); },
     addSketch() { $('#sketchFile').click(); },
     delSketch() { S.sketches = (S.sketches || []).filter(x => x.id !== d.id); save(); render(); toast('画像を削除しました'); },
-    wPreset() { ui.wiz.label = d.v; ui.wiz.skOk = false; ui.wiz.skT = null; autoOrient(ui.wiz, sec(ui.sid).pipes.slice(-1)[0]); saveUI(); render(); const el = $('#w-label'); if (el && d.v.endsWith(' ')) el.focus(); },
+    wPreset() { ui.wiz.label = d.v; ui.wiz.skOk = false; ui.wiz.skT = null; const c = wizCtx(sec(ui.sid), ui.wiz); autoOrient(ui.wiz, c.prev, c.next, c.x); saveUI(); render(); const el = $('#w-label'); if (el && d.v.endsWith(' ')) el.focus(); },
     wSet() { ui.wiz[d.k] = d.v; saveUI(); render(); },
     wLiner() { ui.wiz.liner = d.v === '1'; saveUI(); render(); },
+    wSetN() { ui.wiz.nx[d.k] = d.v; saveUI(); render(); },   // 変更：次の継手の条件
+    wLinerN() { ui.wiz.nx.liner = d.v === '1'; saveUI(); render(); },
     wPrevMode() { ui.wiz.prevMode = d.v === '1'; saveUI(); render(); },
     copyLast() {
       const s = sec(ui.sid), pl = prevRunLast(s); if (!pl || s.pipes.length) return;
@@ -3125,18 +3911,22 @@ document.addEventListener('click', e => {
       const noTobu = c.kind === 'cut' && (c.cutType || 'U') === '⊥' && !c.tobu;
       s.pipes.push(c); save(s.projectId); render(); toast(`管 ${pno(c)} を起点に登録しました${c.prevDay ? `（${E.prevDayText(c.prevDay)}配管）` : ''}${noTobu ? '。前回の管は突部の位置が未設定です（略図は次の継手から判断）' : ''}`);
     },
-    wCut() { ui.wiz.cutType = d.v; ui.wiz.tobuOk = false; ui.wiz.tobu = null; autoOrient(ui.wiz, sec(ui.sid).pipes.slice(-1)[0]); saveUI(); render(); },
-    flipPrev() { const s = sec(ui.sid); if (!canFlipPrev(s)) return; const x = s.pipes[0]; [x.back, x.front] = [x.front, x.back]; save(s.projectId); autoOrient(ui.wiz, x); ui.wiz.skOk = false; ui.wiz.skT = null; saveUI(); render(); toast(`管 ${pno(x)} の向きを反転しました`); },
+    wCut() { ui.wiz.cutType = d.v; ui.wiz.tobuOk = false; ui.wiz.tobu = null; const c = wizCtx(sec(ui.sid), ui.wiz); autoOrient(ui.wiz, c.prev, c.next, c.x); saveUI(); render(); },
+    flipPrev() { const s = sec(ui.sid); if (ui.wiz.editId || !canFlipPrev(s)) return; const x = s.pipes[0]; [x.back, x.front] = [x.front, x.back]; save(s.projectId); const c = wizCtx(s, ui.wiz); autoOrient(ui.wiz, c.prev, c.next); ui.wiz.skOk = false; ui.wiz.skT = null; saveUI(); render(); toast(`管 ${pno(x)} の向きを反転しました`); },
     wOrient() { ui.wiz.back = d.v[0]; ui.wiz.front = d.v[1]; ui.wiz.tobuOk = false; ui.wiz.tobu = null; ui.wiz.skOk = false; ui.wiz.skT = null; saveUI(); render(); },
     wTobu() { ui.wiz.tobu = d.v; ui.wiz.tobuOk = true; saveUI(); render(); },
     wSkT() { ui.wiz.skT = { v: d.v[0] === '1', h: d.v[1] === '1' }; ui.wiz.skOk = true; saveUI(); render(); },
     wNext() {
       // 管の種類を手で入力したときは画面を描き直さないので、ここでも割丁字管（起点の管だけ）を確かめる
-      if (ui.wiz.step === 0 && sec(ui.sid).pipes.length && wariW(ui.wiz)) { toast('割丁字管は起点の管（1本目）として登録してください'); render(); return; }
-      ui.wiz.step++; if (ui.wiz.step === 1) autoOrient(ui.wiz, sec(ui.sid).pipes.slice(-1)[0]); go({}, 'push'); },
+      const c = wizCtx(sec(ui.sid), ui.wiz);
+      if (ui.wiz.step === 0 && c.prev && wariW(ui.wiz)) { toast('割丁字管は起点の管（1本目）として登録してください'); render(); return; }
+      if (ui.wiz.step === 0 && ui.wiz.editId) { const ng = editNgs(ui.wiz, c.x, c.prev, c.next)[0]; if (ng) { toast(ng.msg); render(); return; } }   // 変更：割丁字管の切り替え・取り出し側・つながらない
+      ui.wiz.step++; if (ui.wiz.step === 1) autoOrient(ui.wiz, c.prev, c.next, c.x); go({}, 'push'); },
     wBack() { go({ wiz: Object.assign({}, ui.wiz, { step: ui.wiz.step - 1 }) }); },   // 前の手順へ（入力は残す）
-    wSave() { const i = commitWizard(); if (i === null) { toast('曲管の向きがこの継手形式に合いません。向きを選び直してください'); render(); return; } if (i < 0) return wariBack(); go({ view: 'project', wiz: null }); toast(`管 ${pno(sec(ui.sid).pipes[i])} を登録しました`); },
+    wSave() { const i = commitWizard(); if (i === null) { toast('曲管の向きがこの継手形式に合いません。向きを選び直してください'); render(); return; } if (i < 0) return wariBack(); go({ view: 'sheet', wiz: null }); toast(`管 ${pno(sec(ui.sid).pipes[i])} を登録しました`); },
     wSaveCheck() { const i = commitWizard(); if (i === null) { toast('曲管の向きがこの継手形式に合いません。向きを選び直してください'); render(); return; } if (i < 0) return wariBack(); go({ view: 'check', wiz: null, chk: { i, step: 0, list: false } }, 'replace'); },   // 登録の履歴をチェックに置き換える
+    wEditSave() { editDone(commitEdit(), false); },
+    wEditCheck() { editDone(commitEdit(), true); },
     openCheck() { go({ view: 'check', chk: { i: +d.i, step: firstOpen(+d.i), list: false } }); },
     cList() { if (ui.chk.list) go({ chk: Object.assign({}, ui.chk, { list: false }) }); else { ui.chk.list = true; go({}, 'push'); } },
     cJump() { ui.chk.step = +d.k; ui.chk.list = false; go({}, 'push'); },
@@ -3157,12 +3947,23 @@ document.addEventListener('click', e => {
     },
     aMode() { const { s, j } = chkModel(); j.ans.a = Object.assign({}, j.ans.a, { mode: d.v }); save(s.projectId); render(); },
     cJudge() {
-      const { s, j } = chkModel(); j.judge = d.v; save(s.projectId);
-      go({ view: 'project', chk: null }); toast(`継手 ${j.no} を ${d.v} で確定しました`);
+      const { s, j } = chkModel(); delete j.redo; j.judge = d.v; save(s.projectId);
+      go({ view: 'sheet', chk: null }); toast(`継手 ${j.no} を ${d.v} で確定しました`);
     },
   };
   if (A[a]) { e.preventDefault(); A[a](); }
 });
+// 変更の保存の結果（commitEdit の戻り値）で画面を移る。check: 保存して最初にやり直す継手のチェックを開く
+function editDone(r, check) {
+  if (r === null) { toast('曲管の向きがこの継手形式に合いません。向きを選び直してください'); render(); return; }
+  if (r === -1) { toast('前後の管とつながらないか、この管には変更できない内容です。管種から選び直してください'); go({ wiz: Object.assign({}, ui.wiz, { step: 0 }) }); return; }
+  if (r === -2) { const s = sec(ui.sid), c = wizCtx(s, ui.wiz); toast('ライナの有無を選んでください'); go({ wiz: Object.assign({}, ui.wiz, { step: wizSteps(ui.wiz, c.prev, c.next, c.x).length - 1 }) }); return; }
+  if (r === 0) { go({ view: 'sheet', wiz: null }); toast('変更はありません'); return; }
+  const s = sec(ui.sid), x = s.pipes[r.i], nos = r.reset.map(k => s.pipes[k].joint.no);
+  if (check && r.reset.length) { go({ view: 'check', wiz: null, chk: { i: r.reset[0], step: firstOpen(r.reset[0]), list: false } }, 'replace'); return; }   // 変更の履歴をチェックに置き換える
+  go({ view: 'sheet', wiz: null });
+  toast(r.reset.length ? `管 ${pno(x)} を変更しました。継手 ${nos.join('・')} の判定をやり直してください` : `管 ${pno(x)} を変更しました（継手の判定はそのままです）`);
+}
 function firstOpen(i) {
   const s = sec(ui.sid), p = proj(s.projectId), ev = E.evaluate(p, s, i);
   if (!ev) return 0;
