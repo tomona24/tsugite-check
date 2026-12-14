@@ -365,11 +365,14 @@ const SHEETS = {
   S: { label: 'S形', short: 'S形', tpl: { S: 'Ｓ形' }, header: Object.assign({ worker: 'BJ5', workerTo: 'BN6' }, HDR_E),
     pipe: { no: [21, 22], kind: [23, 24], sketch: [25, 26], starts: P_E, w: 8, lastW: 7 }, joint: { no: 27, judge: 51, starts: J_E, w: 8 } },
   S50S: { label: 'S50形 直管', short: 'S50直管', tpl: { S50: '直管' }, header: Object.assign({ worker: 'BJ5', workerTo: 'BN6' }, HDR_E),
-    pipe: { no: [23, 23], kind: [24, 24], sketch: [25, 26], starts: P_E, w: 8, lastW: 7 }, joint: { no: 27, judge: 43, starts: J_E, w: 8 }, remarks: 'R44:BP44' },
+    pipe: { no: [23, 23], kind: [24, 24], sketch: [25, 26], starts: P_E, w: 8, lastW: 7 }, joint: { no: 27, judge: 44, starts: J_E, w: 8 }, remarks: 'R45:BP45',
+    anchors: { B33: 'ゴム輪、押輪の確認', B34: '滑剤' } },
   S50F: { label: 'S50形 異形管・切管', short: 'S50異形管', tpl: { S50: '異形管・切管' }, header: Object.assign({ worker: 'BJ5', workerTo: 'BN6' }, HDR_E),
-    pipe: { no: [23, 23], kind: [24, 24], sketch: [25, 26], starts: P_E, w: 8, lastW: 7 }, joint: { no: 27, judge: 41, starts: J_E, w: 8 }, remarks: 'B42:BP44', remarksPrefix: '　　備　　考　　' },
+    pipe: { no: [23, 23], kind: [24, 24], sketch: [25, 26], starts: P_E, w: 8, lastW: 7 }, joint: { no: 27, judge: 41, starts: J_E, w: 8 }, remarks: 'B42:BP44', remarksPrefix: '　　備　　考　　',
+    anchors: { B30: '挿し口挿入量の明示', B33: '滑剤' } },
   S50T: { label: 'S50形 継ぎ輪', short: 'S50継ぎ輪', tpl: { S50: '継ぎ輪' }, header: Object.assign({ worker: 'BJ5', workerTo: 'BN6' }, HDR_E), pairs: 1,
-    pipe: { no: [20, 20], kind: [21, 21], sketch: [22, 23], starts: ['N', 'V', 'AD'], w: 8 }, joint: { no: 24, judge: 48, starts: ['R', 'Z'], w: 8 }, remarks: 'B49:BP50', remarksPrefix: '　　備　　考　　' },
+    pipe: { no: [20, 20], kind: [21, 21], sketch: [22, 23], starts: ['N', 'V', 'AD'], w: 8 }, joint: { no: 24, judge: 48, starts: ['R', 'Z'], w: 8 }, remarks: 'B49:BP50', remarksPrefix: '　　備　　考　　',
+    anchors: { B27: 'ロックリング', B31: '滑剤' } },
   K: { label: 'K形', short: 'K形', tpl: { K: 'K形' }, header: { koji: 'E3', zumen: 'E4', dn: 'E5', date: 'T1', worker: 'X4' },
     pipe: { no: [8, 8], kind: [9, 9], sketch: [10, 10], starts: ['E', 'H', 'K', 'N', 'Q', 'T', 'W'], w: 3 }, joint: { no: 11, judge: 28, starts: ['F', 'I', 'L', 'O', 'R', 'U'], w: 3 } },
   FLP: { label: 'フランジ 大平面座形', short: '大平面座', tpl: { FL: '大平面座形' }, header: HDR_T,
@@ -411,7 +414,13 @@ const gomu = (id, r0, n, help) => ({ id, type: 'abc', pos: n === 8 ? POS8 : POS4
 const lp = (r0, ref) => ({ id: 'lp', type: 'nums', pos: POS4, rows: rows(r0, 4), unit: 'mm', label: '受口端面〜白線の間隔（L′）', help: '受口端面から白線までの間隔 L′（mm）。（一方から順次配管する場合）', ref, when: c => c.tmode !== 'seme' });
 const y1 = (r0, ref) => ({ id: 'y1', type: 'y1', pos: POS4, rows: rows(r0, 4), unit: 'mm', label: '両挿し口端の間隔（y1）', help: '両挿し口の間隔 y1（mm）。（せめ配管の場合。継ぎ輪1か所につき1組）', ref, when: c => c.tmode === 'seme' && c.tside === 1 });
 const bItem = (r0, opts) => Object.assign({ id: 'b', type: 'b', rows: rows(r0, 9), label: '受口端面〜ゴム輪間隔（b）', help: 'チェックゲージで受口端面からゴム輪までの間隔 b（mm）を①〜⑧で記入。全周にわたって合格範囲なら全周チェック「OK」。曲げ接合でゲージが入らない場合は「測定不可」。' }, opts);
-const aItem = (r0, help) => ({ id: 'a', type: 'aang', rows: rows(r0, 4), label: '受口端面〜白線間隔（a）', help });
+const aItem = (r0, help, when) => ({ id: 'a', type: 'aang', rows: rows(r0, 4), label: '受口端面〜白線間隔（a）', help, when });
+// 管の種類の文字が受挿し短管か（自由入力のため前後の空白を除いて比べる。「受挿短管」も可）
+const isUkesashi = l => /^受挿し?短管$/.test(String(l || '').trim());
+// GXS：異形管挿し口は a（屈曲角度）を記入しない
+const aWhenGXS = c => c.spigot !== 'fitting';
+// NSES：受挿し短管以外の異形管挿し口は a を記入しない（様式の注1：受挿し短管は受口端面間の距離を a に記入）
+const aWhenNSES = c => c.spigot !== 'fitting' || c.spgUke;
 // G-Link は挿し口突部が無い（突部「無」または切管挿し口）場合だけ確認する
 const glinkWhen = c => c.ans.tobu === '無' || c.spgKind === 'cut';
 // 切管挿し口はウィザードで必ず処理（リング/P/G/N-Link）を選ぶため警告しない（直管・異形管挿し口の「無」だけ警告）
@@ -429,11 +438,11 @@ const ITEMS = {
     ok('sonyu', 29, '挿し口の挿入量の明示', 'のみ込み量の実測値（X）を白線で明示したら「OK」。（P-Link・ライナ付直管受口）', c => c.spigot === 'plink' || c.liner),
     ok('tsume', 30, '爪、押しボルトの確認（P-Link）', '接合要領書に従って爪および押しボルトを確認したら「OK」。', c => c.spigot === 'plink'),
     ok('katsu', 31, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
-    ok('marking', 32, 'マーキング（白線）位置の確認', '接合直後にマーキング（白線）位置が全周にわたり受口端面の位置にあれば「OK」。', c => c.spigot !== 'fitting'),
+    ok('marking', 32, 'マーキング（白線）位置の確認', '接合直後にマーキング（白線）位置が全周にわたり受口端面の位置にあれば「OK」。（P-Link・ライナ使用時のみ）', c => c.spigot === 'plink' || c.liner),
     ok('akasen', 33, '挿入量目安線（赤線）と受口端面間距離の確認', '赤線と受口端面間距離が全周にわたり10mm以下であれば「OK」。（異形管挿し口）', c => c.spigot === 'fitting'),
     ok('shirosen', 34, 'マーキング（白線）の明示', '挿し口外周に受口端面位置の白線を明示したら「OK」。（異形管挿し口）', c => c.spigot === 'fitting'),
     bItem(35, { range: c => byDn(c.spigot === 'plink' ? 'gx_b_plink' : 'gx_b_straight', c.dn) }),
-    aItem(44, '受口端面から白線Bまでの間隔 a（mm）を①③⑤⑦で記入。P-Link の場合は受口端面から P-Link 直部受口端までの間隔。'),
+    aItem(44, '受口端面から白線Bまでの間隔 a（mm）を①③⑤⑦で記入。P-Link の場合は受口端面から P-Link 直部受口端までの間隔。（異形管挿し口の場合は記入しない）', aWhenGXS),
     num('pbolt', 48, '押しボルト 本数（P-Link）', '本', '締め付けた押しボルトの本数。', c => c.spigot === 'plink'),
     ok('ptorque', 49, '押しボルト トルク確認（P-Link）', '押しボルトを規定のトルク（100N・m）で締め付ければ「OK」。', c => c.spigot === 'plink'),
   ],
@@ -504,11 +513,11 @@ const ITEMS = {
     ok('mizo', 33, '受口溝（ロックリング）の確認', '受口溝、ロックリングおよびロックリングホルダを確認したら「OK」。'),
     ok('sonyu', 34, '挿し口の挿入量の明示', 'のみ込み量の実測値（X）を白線で明示したら「OK」。（ライナ付直管受口の場合）', c => c.liner),
     ok('katsu', 35, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
-    ok('marking', 36, 'マーキング（白線）位置の確認', 'マーキング（白線）位置が全周にわたり受口端面の位置にあれば「OK」。', c => c.spigot !== 'fitting'),
+    ok('marking', 36, 'マーキング（白線）位置の確認', 'マーキング（白線）位置が全周にわたり受口端面の位置にあれば「OK」。（ライナ使用時のみ）', c => c.liner),
     ok('akasen', 37, '挿入量目安線（赤線）と受口端面間距離の確認', '赤線と受口端面間距離が全周にわたり10mm以下であれば「OK」。（異形管挿し口）', c => c.spigot === 'fitting'),
     ok('shirosen', 38, 'マーキング（白線）の明示', '挿し口外周に受口端面位置の白線を明示したら「OK」。（異形管挿し口）', c => c.spigot === 'fitting'),
     bItem(39, { range: c => byDn('nse_b', c.dn) }),
-    aItem(48, '受口端面から白線Bまでの間隔 a（mm）。受挿し短管の場合は受挿し短管の受口端面と直管の受口端面の距離。'),
+    aItem(48, '受口端面から白線Bまでの間隔 a（mm）。受挿し短管の場合は受挿し短管の受口端面と直管の受口端面の距離。（受挿し短管以外の異形管挿し口の場合は記入しない）', aWhenNSES),
   ],
   NSEF: [
     { id: 'tobu', type: 'umu', rows: [30], label: '挿し口突部の有無', help: '挿し口突部の「有」「無」を記入。※「無」の場合は N-Link を使用する。', check: tobuWarn('N-Link') },
@@ -638,24 +647,25 @@ const ITEMS = {
   ],
   S50S: [
     umu('tobu', 28, '挿し口突部の有無', '挿し口突部がある場合は「有」、無い場合は「無」。'),
-    ok('seiso', 29, '清掃', '接合要領書に従って管を清掃したら「OK」。'),
-    ok('katsu', 30, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
+    ok('seiso', 29, '清掃・異物の除去', '接合要領書に従って管を清掃したら「OK」。'),
+    ok('linerGomu', 30, 'ライナ心出しゴムの確認', 'ライナ心出しゴムが通水部分にはみ出していなければ「OK」。（ライナ使用の場合）', c => c.liner),
     ok('sonyu', 31, '挿し口挿入量の明示', '挿し口に挿入量を明示したら「OK」。（ライナ使用の場合）', c => c.liner),
     ok('lockBefore', 32, '挿し口挿入前のロックリング確認', 'ロックリング突起位置を確認し、正規の位置にあれば「OK」。'),
-    ok('linerGomu', 33, 'ライナ心出しゴムの確認', 'ライナ心出しゴムが通水部分にはみ出していなければ「OK」。（ライナ使用の場合）', c => c.liner),
-    ok('marking', 34, 'マーキング（白線）位置確認', 'T頭ボルト・ナット締め付け直前に、マーキング（白線A）と受口端面の位置を確認したら「OK」。'),
-    ok('lockAfter', 35, '挿し口挿入後のロックリング確認', 'ロックリング突起位置を確認し、正規の位置にあれば「OK」。'),
-    num('tbolt', 36, 'T頭ボルト 本数', '本', '使用したT頭ボルトの本数。'),
-    { id: 'metal', type: 'oks', pos: ['②（④）', '⑥（⑧）'], rows: [37, 38], label: 'メタルタッチ確認', help: 'T頭ボルト・ナット取り付け部の受口端面と押輪との間に0.5mm以上の隙間がなければ「OK」。' },
-    { id: 'a', type: 'nums', pos: POS4, rows: rows(39, 4), unit: 'mm', label: '受口端面〜白線間隔（a）', help: '受口端面から白線Bまでの間隔（mm）。（ライナを使用しない場合）', when: c => !c.liner },
+    ok('gomuOshiwa', 33, 'ゴム輪、押輪の確認', '接合要領書に従って、ゴム輪と押輪セットの位置を確認し問題がなければ「OK」。'),
+    ok('katsu', 34, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
+    ok('marking', 35, 'マーキング（白線）位置確認', 'T頭ボルト・ナット締め付け直前に、マーキング（白線A）と受口端面の位置を確認したら「OK」。'),
+    ok('lockAfter', 36, '挿し口挿入後のロックリング確認', 'ロックリング突起位置を確認し、正規の位置にあれば「OK」。'),
+    num('tbolt', 37, 'T頭ボルト 本数', '本', '使用したT頭ボルトの本数。'),
+    { id: 'metal', type: 'oks', pos: ['②（④）', '⑥（⑧）'], rows: [38, 39], label: 'メタルタッチ確認', help: 'T頭ボルト・ナット取り付け部の受口端面と押輪との間に0.5mm以上の隙間がなければ「OK」。' },
+    { id: 'a', type: 'nums', pos: POS4, rows: rows(40, 4), unit: 'mm', label: '受口端面〜白線間隔（a）', help: '受口端面から白線Bまでの間隔（mm）。（ライナを使用しない場合）', when: c => !c.liner },
   ],
   S50F: [
     umu('tobu', 28, '挿し口突部の有無', '挿し口突部がある場合は「有」、無い場合は「無」。'),
-    ok('seiso', 29, '清掃', '接合要領書に従って管を清掃したら「OK」。'),
-    ok('katsu', 30, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
-    ok('sonyu', 31, '挿し口挿入量の明示', '挿入量を明示したら「OK」。'),
-    ok('tsume', 32, '爪、押しボルトの確認', '爪と押しボルトを確認したら「OK」。'),
-    ok('gomuOshiwa', 33, 'ゴム輪、抜け止め押輪の確認', 'ゴム輪と抜け止め押輪セットの位置を確認し問題がなければ「OK」。'),
+    ok('seiso', 29, '清掃・異物の除去', '接合要領書に従って管を清掃したら「OK」。'),
+    ok('sonyu', 30, '挿し口挿入量の明示', '挿入量を明示したら「OK」。'),
+    ok('tsume', 31, '爪、押しボルトの確認', '爪と押しボルトを確認したら「OK」。'),
+    ok('gomuOshiwa', 32, 'ゴム輪、抜け止め押輪の確認', 'ゴム輪と抜け止め押輪セットの位置を確認し問題がなければ「OK」。'),
+    ok('katsu', 33, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
     num('tbolt', 34, 'T頭ボルト 本数', '本', '使用したT頭ボルトの本数。'),
     { id: 'metal', type: 'oks', pos: ['②', '④', '⑥', '⑧'], rows: rows(35, 4), label: 'メタルタッチ確認', help: '受口端面と抜け止め押輪の間に0.5mm以上の隙間がなければ「OK」。確認はT頭ボルト・ナット穴の横、いずれか一方で行う。' },
     num('pbolt', 39, '押しボルト 本数', '本', '締め付けた押しボルトの本数。'),
@@ -663,12 +673,12 @@ const ITEMS = {
   ],
   S50T: [
     umu('tobu', 25, '挿し口突部の有無', '挿し口突部がある場合は「有」、無い場合は「無」。※無い場合は抜け止め押輪を使用する。'),
-    ok('seiso', 26, '清掃', '接合要領書に従って管を清掃したら「OK」。'),
-    ok('katsu', 27, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
+    ok('seiso', 26, '清掃・異物の除去', '接合要領書に従って管を清掃したら「OK」。'),
+    ok('lockBefore', 27, '挿し口挿入前のロックリング確認', 'ロックリング突起位置を確認したら「OK」。（挿し口突部有の場合）', c => c.ans.tobu === '有'),
     ok('shiroB', 28, '切管挿し口の白線Bの明示', '挿し口に挿入量を明示したら「OK」。（切管挿し口の場合）', c => c.spgKind === 'cut'),
     ok('tsume', 29, '爪、押しボルトの確認', '爪と押しボルトを確認したら「OK」。（切管挿し口の場合）', c => c.spgKind === 'cut'),
     ok('gomuOshiwa', 30, 'ゴム輪、（抜け止め）押輪の確認', 'ゴム輪と抜け止め押輪セットの位置を確認し問題がなければ「OK」。（切管挿し口の場合）', c => c.spgKind === 'cut'),
-    ok('lockBefore', 31, '挿し口挿入前のロックリング確認', 'ロックリング突起位置を確認したら「OK」。（挿し口突部有の場合）', c => c.ans.tobu === '有'),
+    ok('katsu', 31, '滑剤', '接合要領書に従って滑剤を塗布したら「OK」。'),
     lp(32), y1(36),
     ok('lockAfter', 40, '挿し口挿入後のロックリング確認', 'ロックリング突起位置を確認したら「OK」。（挿し口突部有の場合）', c => c.ans.tobu === '有'),
     num('tbolt', 41, 'T頭ボルト 本数', '本', '使用したT頭ボルトの本数。'),
@@ -760,7 +770,8 @@ function ctxFor(project, section, info) {
   const a = info.j.ans || {}, gOn = a.tobu === '無' || info.spgKind === 'cut';   // G-Link の確認対象のときだけ回答を使う
   const glk = gOn && a.glink === '有' ? 'glink' : gOn && a.glink === '無' && info.spigot === 'glink' ? 'ring' : info.spigot;   // 突部確認時の G-Link 使用を優先
   return { dn: +(info.N.dn || info.P.dn || section.dn), spigot: glk, spgKind: info.spgKind, sockKind: info.sockKind, liner: !!info.j.liner, ans: info.j.ans || {},
-    tmode: info.tmode, tside: info.tside, kTorque: project.kTorque ? +project.kTorque : null, angleFamily: project.gxMode === 'angle', sheetKey: info.sheetKey };
+    tmode: info.tmode, tside: info.tside, kTorque: project.kTorque ? +project.kTorque : null, angleFamily: project.gxMode === 'angle', sheetKey: info.sheetKey,
+    spgUke: isUkesashi(info.spg && info.spg.label) };
 }
 // この継手で G-Link を使う（略図の丸2点・一覧の表示に使う）
 function glinkUsed(info) { const a = info.j.ans || {}; return a.glink === '有' && (a.tobu === '無' || info.spgKind === 'cut'); }
@@ -1048,9 +1059,62 @@ const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationship
 const NS_PR = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const NS_CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 
+/* 様式の配置の照合（p11）: SHEETS[key].anchors の各セルに、決まった文字が含まれているか（古い版の様式を見分ける）
+   比べる前に両側を NFKC にして空白を除く。ふりがな（rPh）は読まない */
+const normTxt = s => String(s ?? '').normalize('NFKC').replace(/\s/g, '');
+function cellText(sheetDoc, sst, ref) {
+  const c = Array.from(sheetDoc.getElementsByTagNameNS(NS, 'c')).find(x => x.getAttribute('r') === ref);
+  if (!c) return '';
+  const kid = (el, tag) => Array.from(el.childNodes).find(n => n.localName === tag);
+  const ts = el => Array.from(el.getElementsByTagNameNS(NS, 't')).filter(t => { for (let p = t.parentNode; p && p !== el; p = p.parentNode) if (p.localName === 'rPh') return false; return true; }).map(t => t.textContent).join('');
+  const t = c.getAttribute('t'), v = kid(c, 'v');
+  if (t === 's') { const si = v ? sst[+v.textContent] : null; return si ? ts(si) : ''; }
+  if (t === 'inlineStr') { const is = kid(c, 'is'); return is ? ts(is) : ''; }
+  return v ? v.textContent : '';
+}
+async function layoutIssues(zip, checks, dom) {
+  const P = new dom.DOMParser();
+  const xml = async p => { const f = zip.file(p); return f ? P.parseFromString(await f.async('string'), 'application/xml') : null; };
+  const wb = await xml('xl/workbook.xml'), wbRels = await xml('xl/_rels/workbook.xml.rels');
+  if (!wb || !wbRels) return [];
+  const relMap = {}; Array.from(wbRels.getElementsByTagNameNS(NS_PR, 'Relationship')).forEach(r => relMap[r.getAttribute('Id')] = r.getAttribute('Target'));
+  const sheetPath = {}; Array.from(wb.getElementsByTagNameNS(NS, 'sheet')).forEach(s => { const t = relMap[s.getAttributeNS(NS_R, 'id')]; if (t) sheetPath[s.getAttribute('name')] = t.startsWith('/') ? t.slice(1) : 'xl/' + t; });
+  const sd = await xml('xl/sharedStrings.xml');
+  const sst = sd ? Array.from(sd.getElementsByTagNameNS(NS, 'si')) : [];
+  const out = [];
+  for (const { key, sheet } of checks) {
+    const p = sheetPath[sheet]; if (!p) continue;   // シート名の不足は今までの確認・エラーに任せる
+    const doc = await xml(p); if (!doc) continue;
+    for (const [ref, want] of Object.entries(SHEETS[key].anchors || {})) {
+      const got = cellText(doc, sst, ref);
+      if (!normTxt(got).includes(normTxt(want))) out.push({ key, sheet, ref, want, got });
+    }
+  }
+  return out;
+}
+async function tplLayoutCheck(JSZip, bytes, fam, dom) {
+  const zip = await JSZip.loadAsync(bytes);
+  const checks = Object.entries(SHEETS).filter(([, d]) => d.anchors && d.tpl[fam]).map(([key, d]) => ({ key, sheet: d.tpl[fam] }));
+  if (!checks.length) return [];
+  return layoutIssues(zip, checks, dom);
+}
+function tplLayoutMsg(fam, issues) {
+  const i = issues[0];
+  return `様式「${FAMILY_FILES[fam] || fam}」が古い版です（${i.sheet} ${i.ref} に「${i.want}」がありません）。`;
+}
+
 async function fillWorkbook(JSZip, bytes, pages, dom, images) {
   const P = new dom.DOMParser(), S = new dom.XMLSerializer();
   const zip = await JSZip.loadAsync(bytes);
+  { // 様式の配置の照合（古い版の様式には書かない）
+    const seen = new Set(), checks = [];
+    for (const pg of pages) { if (!pg.key || !SHEETS[pg.key] || !SHEETS[pg.key].anchors) continue; const k = pg.key + '|' + pg.tplSheet; if (!seen.has(k)) { seen.add(k); checks.push({ key: pg.key, sheet: pg.tplSheet }); } }
+    const issues = checks.length ? await layoutIssues(zip, checks, dom) : [];
+    if (issues.length) {
+      const def = SHEETS[issues[0].key], fam = Object.keys(def.tpl).find(f => def.tpl[f] === issues[0].sheet);
+      const e = new Error(tplLayoutMsg(fam, issues) + '「判定基準・様式ファイルの管理」から新しい様式パックを読み込み直してください。'); e.code = 'TPL_OLD'; throw e;
+    }
+  }
   const rd = async p => zip.file(p).async('string');
   const xml = async p => P.parseFromString(await rd(p), 'application/xml');
   const ser = d => { let s = S.serializeToString(d); if (!s.startsWith('<?xml')) s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + s; return s; };
@@ -1092,6 +1156,33 @@ async function fillWorkbook(JSZip, bytes, pages, dom, images) {
     cl.insertBefore(al, cl.firstChild); cl.setAttribute('applyAlignment', '1');
     cellXfs.appendChild(cl); const idx = xfs.length; cellXfs.setAttribute('count', String(idx + 1));
     return (xfCache[key] = idx);
+  }
+  // 補った結合の外周罫線（LibreOffice は結合範囲の罫線を左上セルの書式から描くため、外周の線を左上セルに写す）
+  const bordersEl = els(styles, NS, 'borders')[0];
+  const directXfs = () => els(cellXfs, NS, 'xf').filter(x => x.parentNode === cellXfs);
+  const borderList = () => bordersEl ? Array.from(bordersEl.childNodes).filter(n => n.localName === 'border') : [];
+  let borderKeys = null; const edgeCache = {};
+  const bKey = b => b ? S.serializeToString(b) : '';
+  const side = (b, nm) => b ? Array.from(b.childNodes).find(n => n.localName === nm || (nm === 'left' && n.localName === 'start') || (nm === 'right' && n.localName === 'end')) : null;
+  function edgeStyle(s, src) { // src: { l, r, t, b } = 各辺を取るセルの書式番号
+    if (!bordersEl) return s;
+    const xfs = directXfs(), bl = borderList();
+    const bOf = id => { const x = xfs[+id || 0]; return x ? bl[+(x.getAttribute('borderId') || 0)] : null; };
+    const base = bOf(s); if (!base) return s;
+    const nb = base.cloneNode(false);
+    const pick = { left: bOf(src.l), right: bOf(src.r), top: bOf(src.t), bottom: bOf(src.b) };
+    for (const nm of ['left', 'right', 'top', 'bottom']) { const e = side(pick[nm], nm); nb.appendChild(e ? e.cloneNode(true) : styles.createElementNS(NS, nm)); }
+    Array.from(base.childNodes).forEach(n => { if (n.nodeType === 1 && !['left', 'right', 'top', 'bottom', 'start', 'end'].includes(n.localName)) nb.appendChild(n.cloneNode(true)); });
+    const k = bKey(nb);
+    const sideKey = b => ['left', 'right', 'top', 'bottom'].map(nm => bKey(side(b, nm))).join('|');
+    if (sideKey(nb) === sideKey(base)) return s; // 変わらないときは書式を増やさない
+    if (!borderKeys) { borderKeys = {}; bl.forEach((b, i) => { const kk = bKey(b); if (borderKeys[kk] === undefined) borderKeys[kk] = i; }); }
+    let bid = borderKeys[k];
+    if (bid === undefined) { bordersEl.appendChild(nb); bid = bl.length; borderKeys[k] = bid; bordersEl.setAttribute('count', String(bid + 1)); }
+    const ck = s + '|' + bid; if (edgeCache[ck] !== undefined) return edgeCache[ck];
+    const cl = xfs[+s || 0].cloneNode(true); cl.setAttribute('borderId', String(bid)); cl.setAttribute('applyBorder', '1');
+    cellXfs.appendChild(cl); const idx = xfs.length; cellXfs.setAttribute('count', String(idx + 1));
+    return (edgeCache[ck] = idx);
   }
 
   async function copyPart(src, idmap) { // 図・VML・OLE・プリンタ設定を複製。画像は共有
@@ -1193,7 +1284,7 @@ async function fillWorkbook(JSZip, bytes, pages, dom, images) {
     const dst = await copyPart(srcPath, idmap);
     // セル書き込み
     const d = await xml(dst);
-    fillSheet(d, pg.cells, styleFor);
+    fillSheet(d, pg.cells, styleFor, edgeStyle);
     if (images && pg.cells.images && pg.cells.images.length) await placeImages(dst, d, pg.cells.images);
     els(d, NS, 'sheetView').forEach(v => { v.removeAttribute('tabSelected'); v.removeAttribute('topLeftCell'); });
     els(d, NS, 'selection').forEach(sel => sel.parentNode.removeChild(sel));
@@ -1247,9 +1338,15 @@ async function fillWorkbook(JSZip, bytes, pages, dom, images) {
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
-function fillSheet(d, cells, styleFor) {
+function fillSheet(d, cells, styleFor, edgeStyle) {
   const sd = d.getElementsByTagNameNS(NS, 'sheetData')[0];
   const rows = {}; Array.from(sd.childNodes).forEach(r => { if (r.localName === 'row') rows[+r.getAttribute('r')] = r; });
+  const colS = {}; Array.from(d.getElementsByTagNameNS(NS, 'col')).forEach(c => { if (c.getAttribute('style')) for (let i = +c.getAttribute('min'); i <= +c.getAttribute('max'); i++) colS[i] = c.getAttribute('style'); });
+  const styleAt = (c, r) => { // 書き込み前の様式のセルの書式番号
+    const row = rows[r];
+    if (row) { const x = Array.from(row.childNodes).find(n => n.localName === 'c' && splitRef(n.getAttribute('r')).c === c); if (x) return x.getAttribute('s') || '0'; if (row.getAttribute('customFormat') === '1' && row.getAttribute('s')) return row.getAttribute('s'); }
+    return colS[c] || '0';
+  };
   let mc = d.getElementsByTagNameNS(NS, 'mergeCells')[0];
   const merges = mc ? Array.from(mc.getElementsByTagNameNS(NS, 'mergeCell')).map(m => parseRange(m.getAttribute('ref'))) : [];
   const getRow = r => {
@@ -1262,7 +1359,7 @@ function fillSheet(d, cells, styleFor) {
     let { ref } = c; const at = splitRef(ref);
     // 既存の結合セル内なら左上へ
     const inM = merges.find(m => at.c >= m.c1 && at.c <= m.c2 && at.r >= m.r1 && at.r <= m.r2);
-    let target = at;
+    let target = at, edges = null;
     if (inM) target = { c: inM.c1, r: inM.r1 };
     else if (c.merge) {
       const m = parseRange(c.merge);
@@ -1271,6 +1368,7 @@ function fillSheet(d, cells, styleFor) {
         if (!mc) { mc = d.createElementNS(NS, 'mergeCells'); sd.parentNode.insertBefore(mc, sd.nextSibling); }
         const e = d.createElementNS(NS, 'mergeCell'); e.setAttribute('ref', c.merge); mc.appendChild(e); merges.push(m);
         mc.setAttribute('count', String(merges.length));
+        if (edgeStyle && m.c1 === at.c && m.r1 === at.r) edges = { l: styleAt(m.c1, m.r1), r: styleAt(m.c2, m.r1), t: styleAt(m.c1, m.r1), b: styleAt(m.c1, m.r2) };
       }
     }
     ref = colStr(target.c) + target.r;
@@ -1285,7 +1383,9 @@ function fillSheet(d, cells, styleFor) {
     if (!cell) { cell = d.createElementNS(NS, 'c'); cell.setAttribute('r', ref); row.insertBefore(cell, before); }
     while (cell.firstChild) cell.removeChild(cell.firstChild);
     const s = cell.getAttribute('s') || '0';
-    cell.setAttribute('s', String(styleFor(s, c.align)));
+    let ns = styleFor(s, c.align);
+    if (edges) ns = edgeStyle(ns, edges);
+    cell.setAttribute('s', String(ns));
     if (typeof c.value === 'number' && isFinite(c.value)) {
       cell.removeAttribute('t'); const v = d.createElementNS(NS, 'v'); v.appendChild(d.createTextNode(String(c.value))); cell.appendChild(v);
     } else {
@@ -1298,7 +1398,8 @@ function parseRange(ref) { const [a, b] = ref.split(':'); const A = splitRef(a),
 
 const api = { DEFAULT_RULES, setRules, getRules: () => RULES, SHEETS, ITEMS, FORMS, FAMILY_FILES, POS4, POS8, familyOf, glinkUsed,
   jointInfo, ctxFor, itemsFor, jointItems, isAnswered, aangMode, evaluate, layoutSection, pageCells, buildExport, fillWorkbook, wareki, sketchText, pipeLabel, prevDayText, datedStart, pipeNo, nextPipeNo };
-Object.assign(api, { exportSecs, outState, outPick });
+Object.assign(api, { exportSecs, outState, outPick, isUkesashi });
+Object.assign(api, { tplLayoutCheck, tplLayoutMsg });
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.JCEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -1625,7 +1726,7 @@ root.JCSketch = { LIB, byId, famOf, autoId, specOf, keyOf, endsOf, isWari, rende
 
 </script>
 <script>
-window.JC_VERSION = '20261201-b0b3cf9a';
+window.JC_VERSION = '20261214-8e0a489b';
 </script>
 <script>
 /* ===== 継手チェック: 画面 ===== */
@@ -2121,8 +2222,16 @@ function vHome() {
     <input type="file" id="importFile" hidden>
     <div class="btns"><button class="btn" data-act="toSettings">設定・バックアップ</button><button class="btn" data-act="toRules">判定基準・様式ファイルの管理</button></div>
     ${tpl.state === 'none' ? '<p class="warn">様式パックが読み込まれていません。Excelの出力には「判定基準・様式ファイルの管理」から様式パックを読み込んでください。</p>' : ''}
+    ${staleHome()}
     <p class="note">入力内容はこの端末（${esc(deviceName)}）だけに保存されます。</p>
   </main>`;
+}
+
+// 古い版の様式の案内（p11）。id は最初の1つだけ
+function staleHome() {
+  return Object.entries(tpl.stale || {}).map(([f, x], k) => `<p class="warn"${k ? '' : ' id="tpl-stale"'}>${x.src === 'over'
+    ? `「判定基準・様式ファイルの管理」で差し替えた ${esc(E.FAMILY_FILES[f])} の様式が古い版です。「元に戻す」か、新しい様式に差し替えてください。`
+    : `端末の ${esc(E.FAMILY_FILES[f])} の様式が古い版です。「判定基準・様式ファイルの管理」→「様式パックを読み込み直す」で新しい様式パックを読み込んでください。`}</p>`).join('');
 }
 
 /* ---------- 画面: 工事（管を1本ずつ記録） ---------- */
@@ -2975,11 +3084,13 @@ function keepAns(oldDefs, newDefs, ans) {
 }
 // 継手のチェック項目に関わる条件（様式・受口・挿し口・継ぎ輪・呼び径・継手の条件）。同じなら判定を残せる
 //   cutEnd は入れない（切管の挿し口の処理は info.spigot に入る。cutEnd の無い旧い継手で隣の文字だけの変更が reset にならないように）
+//   NSES の異形管挿し口が受挿し短管か（a の要否が変わる）。管の種類の文字そのものは入れない
 function jointSig(info) {
   if (!info) return null;
   const j = info.j;
   return JSON.stringify([info.valid, info.bad, info.sheetKey, info.extraKey, info.spigot, info.sockKind, info.spgKind, info.tmode, info.tside, +(info.N.dn || info.P.dn || 0),
-    j.liner ?? null, j.endProt || '', j.exKind || 'straight', j.form, j.flType || 'P']);
+    j.liner ?? null, j.endProt || '', j.exKind || 'straight', j.form, j.flType || 'P',
+    info.sheetKey === 'NSES' && info.spgKind === 'fitting' && E.isUkesashi(info.spg.label)]);
 }
 // 変更する管の、継手（side＝'back'：手前の継手、'front'：先端の継手）のチェック項目に影響しうる中身
 //   その継手の側の端だけを入れる（反対側の端は別の継手。起点の手前・最後の管の先端は継手に関わらない）。管No.・管の種類の文字・略図・配管日・切管の長さは入れない
@@ -3134,19 +3245,20 @@ async function dbPut(store, k, v) { const db = await idb(); return new Promise((
 const tplGet = f => dbGet('tpl', f), tplPut = (f, v) => dbPut('tpl', f, v);
 /* 様式（Excel）の所在: 差し替えたファイル → 様式パック → 埋め込み（プレビュー版のみ）
    tpl.state: 'ok'（パックあり）| 'embedded'（埋め込みあり）| 'none'（未読込）| 'unknown'（確認前） */
-const tpl = { state: 'unknown', version: '', at: '', missing: [] };
+const tpl = { state: 'unknown', version: '', at: '', missing: [], stale: {} };   // stale: { [系統]: { src: 'over'|'pack'|'embedded', msg } } 古い版の様式（p11）
 const embeddedTpl = f => { const el = document.getElementById('tpl-' + f); return el ? el.textContent.trim() : ''; };
 async function tplCheck() {
   const m = await dbGet('tpl', 'pack');
   if (m && m.version) { tpl.version = m.version; tpl.at = m.at || ''; const miss = []; for (const f of Object.keys(E.FAMILY_FILES)) if (!(await dbGet('tpl', 'pack:' + f))) miss.push(f); tpl.missing = miss; tpl.state = miss.length === Object.keys(E.FAMILY_FILES).length ? 'none' : 'ok'; }
   else tpl.state = embeddedTpl('GX') ? 'embedded' : 'none';
 }
-async function tplBytes(f) {
-  const ov = await tplGet(f); if (ov && ov.data) return new Uint8Array(ov.data);
-  const pk = await dbGet('tpl', 'pack:' + f); if (pk && pk.data) return new Uint8Array(pk.data);
-  const emb = embeddedTpl(f); if (emb) return b64(emb);
+async function tplSrc(f) {
+  const ov = await tplGet(f); if (ov && ov.data) return { src: 'over', bytes: new Uint8Array(ov.data) };
+  const pk = await dbGet('tpl', 'pack:' + f); if (pk && pk.data) return { src: 'pack', bytes: new Uint8Array(pk.data) };
+  const emb = embeddedTpl(f); if (emb) return { src: 'embedded', bytes: b64(emb) };
   return null;
 }
+async function tplBytes(f) { return (await tplSrc(f))?.bytes || null; }
 // 様式ファイルのシート名を確かめる（必要なシートが無ければその名前を返す）
 async function tplCheckSheets(buf, fam) {
   const zip = await window.JSZip.loadAsync(buf);
@@ -3156,26 +3268,47 @@ async function tplCheckSheets(buf, fam) {
   const need = Object.values(E.SHEETS).filter(x => x.tpl[fam]).map(x => x.tpl[fam]);
   return need.filter(n => !names.includes(n));
 }
+// 様式の配置を確かめる（古い版なら案内の文、一致すれば ''）
+async function tplCheckLayout(buf, fam) {
+  const issues = await E.tplLayoutCheck(window.JSZip, buf, fam, { DOMParser, XMLSerializer });
+  return issues.length ? E.tplLayoutMsg(fam, issues) : '';
+}
+// 端末にある様式（差し替え → パック → 埋め込み）が古い版かを確かめて tpl.stale に入れる。後から始まった照合があれば古い結果は捨てる
+let staleSeq = 0;
+async function tplStaleCheck() {
+  const n = ++staleSeq, out = {};
+  for (const f of Object.keys(E.FAMILY_FILES)) {
+    if (!Object.values(E.SHEETS).some(d => d.anchors && d.tpl[f])) continue;
+    try { const t = await tplSrc(f); if (!t || !t.bytes) continue; const msg = await tplCheckLayout(t.bytes, f); if (msg) out[f] = { src: t.src, msg }; } catch (e) {}   // 読めないものは出力時に fillWorkbook で止まる
+  }
+  if (n !== staleSeq) return;
+  const same = JSON.stringify(out) === JSON.stringify(tpl.stale);   // 変わらなければ描き直さない（入力中の画面を乱さない）
+  tpl.stale = out;
+  if (!same && ['home', 'rules', 'export'].includes(ui.view)) render();
+}
 // 様式パック（.jctpl = zip: manifest.json + <形式>.xlsx）を読み込んで端末に保存する
 async function loadPack(file) {
   const buf = await file.arrayBuffer();
   const zip = await window.JSZip.loadAsync(buf);
   const mf = zip.file('manifest.json'); if (!mf) throw new Error('様式パックではありません（manifest.json がありません）');
-  const m = JSON.parse(await mf.async('string')); if (!m || m.format !== 'jctpl' || !m.files) throw new Error('様式パックの形式が違います');
-  const got = {}, bad = [];
+  const m = JSON.parse(await mf.async('string')); if (!m || !['jctpl', 'jctpl2'].includes(m.format) || !m.files) throw new Error('様式パックの形式が違います');
+  const got = {}, bad = [], old = [];
   for (const f of Object.keys(E.FAMILY_FILES)) {
     const ent = m.files[f] && zip.file(m.files[f]); if (!ent) { bad.push(`${E.FAMILY_FILES[f]}: ファイルなし`); continue; }
     const data = await ent.async('uint8array');
     const miss = await tplCheckSheets(data, f); if (miss.length) { bad.push(`${E.FAMILY_FILES[f]}: シート ${miss.join('、')} がありません`); continue; }
+    if (await tplCheckLayout(data, f)) { old.push(E.FAMILY_FILES[f]); continue; }
     got[f] = data;
   }
+  if (old.length) throw new Error(`この様式パックは古い版です（${old.join('、')}の様式が新しくなっています）。新しい「様式パック.jctpl」を読み込んでください。`);
   if (bad.length) throw new Error('様式パックに不備があります。' + bad.join(' ／ '));
   for (const [f, data] of Object.entries(got)) await dbPut('tpl', 'pack:' + f, { data, at: today() });
   await dbPut('tpl', 'pack', { version: String(m.version || ''), at: today(), name: file.name });
   await tplCheck();
+  await tplStaleCheck();
 }
 let tplInfo = {};
-async function loadTplInfo() { for (const f of Object.keys(E.FAMILY_FILES)) { const v = await tplGet(f); tplInfo[f] = v ? { name: v.name, at: v.at } : null; } await tplCheck(); if (ui.view === 'rules') render(); }
+async function loadTplInfo() { for (const f of Object.keys(E.FAMILY_FILES)) { const v = await tplGet(f); tplInfo[f] = v ? { name: v.name, at: v.at } : null; } await tplCheck(); await tplStaleCheck(); if (ui.view === 'rules') render(); }
 /* バックアップ（取り込み・戻す・削除の前の全データ。削除の前とそれ以外の組ごとに新しい3件だけ残す） */
 const BAK_KEEP = 3;
 async function bakList() { const keys = (await dbKeys('bak')).map(Number).sort((a, b) => b - a); const out = []; for (const k of keys) { const v = await dbGet('bak', k); if (v) out.push({ at: k, reason: v.reason || '', n: v.n || 0 }); } return out; }
@@ -3398,7 +3531,9 @@ function ruleRows(r) {
 }
 function vRules() {
   const rules = E.getRules(), over = S.rules || {};
-  const packTxt = tpl.state === 'ok' ? `読み込み済み（版 ${esc(tpl.version)}・${esc(tpl.at)}）${tpl.missing.length ? '。一部の様式がありません: ' + tpl.missing.map(f => E.FAMILY_FILES[f]).join('、') : ''}` : tpl.state === 'embedded' ? 'アプリに埋め込み（プレビュー版）' : tpl.state === 'unknown' ? '確認中…' : '未読込（Excelの出力には様式パックが必要です）';
+  let packTxt = tpl.state === 'ok' ? `読み込み済み（版 ${esc(tpl.version)}・${esc(tpl.at)}）${tpl.missing.length ? '。一部の様式がありません: ' + tpl.missing.map(f => E.FAMILY_FILES[f]).join('、') : ''}` : tpl.state === 'embedded' ? 'アプリに埋め込み（プレビュー版）' : tpl.state === 'unknown' ? '確認中…' : '未読込（Excelの出力には様式パックが必要です）';
+  const stalePack = Object.entries(tpl.stale || {}).filter(([, x]) => x.src === 'pack').map(([f]) => E.FAMILY_FILES[f]);
+  if (stalePack.length) packTxt += '。古い版の様式があります: ' + stalePack.join('、');
   return bar('判定基準・様式', true, 'チェック項目の基準値と様式ファイル') + `<main class="wrap">
     <section class="panel"><h2>様式パック</h2>
       <p class="hint">様式のExcelをまとめたファイル「様式パック.jctpl」です。アプリの更新で様式パックも新しくなったときは、ここから読み込み直します。</p>
@@ -3415,7 +3550,7 @@ function vRules() {
       ${over[r.id] ? `<button class="link" data-act="ruleReset" data-id="${r.id}">初期値に戻す</button>` : ''}</section>`).join('')}
     <section class="panel"><h2>様式ファイル（Excel）の差し替え</h2>
       <p class="hint">日本ダクタイル鉄管協会の様式が改訂されたときは、形式ごとに新しいExcelファイルに差し替えられます。シート名が今の様式と同じであることを確かめてから使います。欄の位置が変わった改訂は、アプリ側の更新が必要です。差し替えたファイルはこの端末にだけ保存されます。</p>
-      <ul class="files">${Object.entries(E.FAMILY_FILES).map(([f, n]) => `<li><div><b>${esc(n)}</b><span>${tplInfo[f] ? `差し替え済み：${esc(tplInfo[f].name)}（${esc(tplInfo[f].at)}）` : '様式パックの様式'}</span></div>
+      <ul class="files">${Object.entries(E.FAMILY_FILES).map(([f, n]) => `<li><div><b>${esc(n)}</b>${tpl.stale[f] ? ' <span class="pill st-prog">古い版</span>' : ''}<span>${tplInfo[f] ? `差し替え済み：${esc(tplInfo[f].name)}（${esc(tplInfo[f].at)}）` : '様式パックの様式'}${tpl.stale[f] ? (tpl.stale[f].src === 'over' ? '。差し替えた様式が古い版です。「元に戻す」か、新しい様式に差し替えてください。' : '。「様式パックを読み込み直す」で新しい様式パックを読み込んでください。') : ''}</span></div>
         <div class="btns"><button class="btn btn-sm" data-act="tplPick" data-f="${f}">差し替え</button>${tplInfo[f] ? `<button class="btn btn-sm" data-act="tplReset" data-f="${f}">元に戻す</button>` : ''}</div></li>`).join('')}</ul>
       <input type="file" id="tplFile" accept=".xlsx" hidden></section>
   </main>`;
@@ -3437,10 +3572,12 @@ function vExport() {
   const plan = E.buildExport(p, chosen);
   const famName = E.FAMILY_FILES;
   const sts = ss.map(s => E.outState(s.xlOut, outFp(p, s)));   // 出力済みの状態（'new' | 'done' | 'changed'）
+  const stale = Object.keys(plan).filter(f => tpl.stale[f]);   // 古い版の様式の系統（作成時に fillWorkbook の TPL_OLD で止まる）
   let undone = 0; chosen.forEach(s => s.pipes.forEach((x, i) => { if (i && x.joint && !x.joint.judge) undone++; }));
   return bar('チェックシートを作成', true, p.name) + `<main class="wrap">
     ${ss.length > 1 || ss.some(s => s.xlOut) ? `<section class="panel"><h2>出力する範囲</h2>${sts.includes('done') ? '<p class="hint" id="exp-note">出力済みで、その後に変更のないチェックシートは、はじめはチェックを外しています。</p>' : ''}${placeTree(ss, { all: true }).map(pl => `<h3>${esc(pl.name || '（場所未入力）')}</h3>${pl.days.flatMap(d => d.sheets).map(s => { const k = ss.indexOf(s);
       return `<label class="chk"><input type="checkbox" data-act="expSel" data-id="${esc(s.id)}" ${sel[s.id] !== false ? 'checked' : ''}> ${esc(E.wareki(s.date) || '日付未入力')} ${esc(runName(s, k))}（管 ${s.pipes.length}本）${outPill(s, sts[k])}</label>`; }).join('')}`).join('')}</section>` : ''}
+    ${stale.length ? `<p class="warn" id="exp-stale">${stale.map(f => esc(tpl.stale[f].msg)).join('')}このままでは ${stale.map(f => esc(famName[f])).join('、')} のファイルは作成できません。「判定基準・様式ファイルの管理」から新しい様式パックを読み込んでください。${stale.map(f => esc(famName[f])).join('、')}のシートのチェックを外せば、他の形式は作成できます。</p>` : ''}
     ${undone ? `<p class="warn">判定が未確定の継手が ${undone} か所あります。入力済みの欄だけ記入し、判定欄は空欄で出力します。</p>` : ''}
     <section class="panel"><h2>作成されるファイル</h2>
       ${Object.keys(plan).length ? `<ul class="files">${Object.entries(plan).map(([f, pages]) => `<li><div><b>${famName[f]}</b><span>${pages.length}シート：${pages.map(x => esc(x.base)).join('、')}</span></div>
@@ -3723,6 +3860,7 @@ document.addEventListener('change', e => {
     f.arrayBuffer().then(async buf => {
       const miss = await tplCheckSheets(buf, fam);
       if (miss.length) { toast(`シート名が一致しません：${miss.join('、')}`); return; }
+      const lay = await tplCheckLayout(buf, fam); if (lay) { toast(lay + '新しい様式のファイルを選んでください。'); return; }
       await tplPut(fam, { name: f.name, at: today(), data: new Uint8Array(buf) });
       await loadTplInfo(); toast('様式ファイルを差し替えました');
     }).catch(() => toast('Excelファイルを読み込めませんでした'));
@@ -3977,6 +4115,7 @@ function firstOpen(i) {
   try { await Promise.race([tplCheck(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))]); } catch (e) { tpl.state = embeddedTpl('GX') ? 'embedded' : 'none'; }
   if (tpl.state === 'none' && !ui.tplSkip) ui.view = 'setup'; else if (ui.view === 'setup') ui.view = 'home';
   render();
+  tplStaleCheck().catch(() => {});   // 端末の様式が古い版かの確認（待たない。4秒の tplCheck の競争とは別）
   if (startMsg) setTimeout(() => toast(startMsg), 0);
   // 保存領域の保護（ブラウザの容量整理でデータが消えないように）
   try { if (navigator.storage && navigator.storage.persist) { const k = DEV_KEY + '.persist'; let v = localStorage.getItem(k); if (v !== 'true') { v = String(await navigator.storage.persist()); localStorage.setItem(k, v); } persistState = v === 'true'; if (ui.view === 'settings') render(); } } catch (e) {}
